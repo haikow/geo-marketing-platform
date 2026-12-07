@@ -1,0 +1,41 @@
+{
+  "name": "@geo-platform/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@geo-platform/config": "workspace:*",
+    "@geo-platform/core": "workspace:*",
+    "@geo-platform/db": "workspace:*",
+    "@geo-platform/jobs": "workspace:*",
+    "@geo-platform/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "better-auth": "1.7.29",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "lucide-react": "^1.88.0",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "shadcn": "^4.24.1",
+    "sonner": "2.0.8",
+    "tw-animate-css": "^1.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.5",
+    "@types/node": "^26",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

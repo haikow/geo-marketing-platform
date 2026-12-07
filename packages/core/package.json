@@ -1,0 +1,33 @@
+{
+  "name": "@geo-platform/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "业务规则的唯一实现：身份与权限、内容、AI 生成、发布状态机、幂等、配额、审计。页面、HTTP API、MCP、后台任务都只调用这里。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "seed": "tsx src/scripts/seed.ts",
+    "admin": "tsx src/scripts/admin.ts"
+  },
+  "dependencies": {
+    "@geo-platform/config": "workspace:*",
+    "@geo-platform/db": "workspace:*",
+    "@geo-platform/llm": "workspace:*",
+    "@geo-platform/shared": "workspace:*",
+    "better-auth": "1.7.29",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26",
+    "@types/pg": "8.23.1",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

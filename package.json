@@ -1,0 +1,32 @@
+{
+  "name": "geo-marketing-platform",
+  "private": true,
+  "version": "0.1.0",
+  "description": "公司内部 GEO 智能营销中台（AIGUTTA 首发）",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "typecheck": "turbo typecheck",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "test": "turbo test",
+    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "db:generate": "pnpm --filter @geo-platform/db generate",
+    "db:migrate": "pnpm --filter @geo-platform/db migrate",
+    "db:seed": "pnpm --filter @geo-platform/core seed",
+    "db:studio": "pnpm --filter @geo-platform/db studio",
+    "admin": "pnpm --filter @geo-platform/core --silent admin"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "^26",
+    "turbo": "2.11.13",
+    "typescript": "7.0.2"
+  }
+}

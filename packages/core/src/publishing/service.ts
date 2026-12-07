@@ -1,0 +1,674 @@
+// 发布任务：列表、详情与人工办理动作（开始办理、登记回执、对账、取消、检查到期、更正回执）。
+// 确认发布与改期见 confirm.ts；
+// 状态能怎么变只在 shared 的状态机里定义，这里负责把规则落到数据库。
+
+import {
+  assetTable,
+  channelAccountTable,
+  confirmationTable,
+  contentAssetTable,
+  contentTable,
+  contentVersionTable,
+  type Db,
+  publishPlanTable,
+  publishTaskTable,
+  receiptTable,
+  type Tx,
+  taskEventTable,
+} from "@geo-platform/db";
+import {
+  correctReceiptInput,
+  DomainError,
+  formatCode,
+  isDomainError,
+  type ListTasksQuery,
+  listTasksQuery,
+  operateTaskInput,
+  type PublishMode,
+  type SourceType,
+  type TaskStatus,
+} from "@geo-platform/shared";
+import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
+import { type Actor, assertOwned, requireScope } from "../actor.ts";
+import { writeAudit } from "../audit.ts";
+import { assertAssetsUsable, type ContentAssetView, loadVersionAssets } from "../content/service.ts";
+import { applyTaskEvent } from "../tasks.ts";
+import { isUniqueViolation, parseInput } from "../validate.ts";
+import { assertReceiptAccount, assertReceiptTime, normalizePostUrl, receiptRejected } from "./receipts.ts";
+
+export interface PublishTaskEventView {
+  id: number;
+  event: string;
+  fromStatus: TaskStatus | null;
+  toStatus: TaskStatus | null;
+  reason: string;
+  actorVia: string;
+  createdAt: Date;
+}
+
+export interface PublishTaskSummary {
+  id: string;
+  /** 展示用业务编号 PUB-1003 */
+  code: string;
+  contentId: string;
+  contentCode: string;
+  versionId: string;
+  versionNo: number;
+  title: string;
+  topic: string;
+  sourceType: SourceType;
+  status: TaskStatus;
+  publishMode: PublishMode;
+  /** 发布账号所在地的日期与时间；立即办理为空 */
+  localDate: string | null;
+  localTime: string | null;
+  timezone: string;
+  /** 统一换算后的 UTC 时点；立即办理记的是确认的那一刻 */
+  scheduledAt: Date;
+  attemptNo: number;
+  pauseReason: string | null;
+  failureKind: string | null;
+  failureReason: string | null;
+  retryable: boolean;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  account: { platform: string; handle: string; displayName: string };
+  receipt: { postUrl: string; actualAt: Date } | null;
+}
+
+export interface ReceiptView {
+  id: string;
+  postUrl: string;
+  actualAt: Date;
+  status: "valid" | "corrected" | "void";
+  /** 更正或撤销时填写的原因 */
+  reason: string;
+  createdAt: Date;
+  /** 更正前的原回执 */
+  previous: { postUrl: string; actualAt: Date } | null;
+}
+
+/** 任务锁定的稿件：确认那一刻的图文，以及它最近一次的确认记录。 */
+export interface LockedVersionView {
+  versionNo: number;
+  topic: string;
+  title: string;
+  body: string;
+  hashtags: string[];
+  assets: ContentAssetView[];
+  /** 核对依据：确认清单的结论和当时留下的说明 */
+  confirmation: { at: Date; result: string; note: string } | null;
+}
+
+export interface PublishTaskView extends PublishTaskSummary {
+  /** 状态流水，按发生顺序 */
+  events: PublishTaskEventView[];
+  version: LockedVersionView;
+  /** 这个任务的全部回执，新的在前；更正与撤销的记录也在这里 */
+  receipts: ReceiptView[];
+  /** 改期或重新确认之后：被它替代的任务、替代它的新任务 */
+  replaced: { supersedesCode: string | null; supersededByCode: string | null };
+}
+
+/** 办理结果：任务当前的状态，加上给人看的一句话说明（例如“尚未到期”）。 */
+export type OperateTaskResult = PublishTaskView & { notice: string | null };
+
+/** 任务、计划、稿件、版本、账号五张表联查后的一行。 */
+interface SummaryRow {
+  id: string;
+  serial: number;
+  ownerId: string;
+  contentId: string;
+  contentSerial: number;
+  versionId: string;
+  versionNo: number;
+  title: string;
+  topic: string;
+  sourceType: SourceType;
+  status: TaskStatus;
+  publishMode: PublishMode;
+  localDate: string | null;
+  localTime: string | null;
+  timezone: string;
+  /** 人工任务确认即排期，API 任务可能尚未排期；统一按可空处理 */
+  scheduledAt: Date | null;
+  attemptNo: number;
+  pauseReason: string | null;
+  failureKind: string | null;
+  failureReason: string | null;
+  retryable: boolean;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  supersedesTaskId: string | null;
+  platform: string;
+  handle: string;
+  displayName: string;
+}
+
+const taskCode = "PUB";
+
+/** 任务页的分组。与首页状态卡的口径对应：办理中包含执行中与待对账，异常包含失败与暂停。 */
+const TAB_STATUSES: Record<NonNullable<ListTasksQuery["tab"]>, readonly TaskStatus[]> = {
+  pending: ["pending", "pending_manual"],
+  processing: ["executing", "reconciling"],
+  succeeded: ["succeeded"],
+  abnormal: ["failed", "paused"],
+};
+
+const summaryColumns = {
+  id: publishTaskTable.id,
+  serial: publishTaskTable.serial,
+  ownerId: contentTable.ownerId,
+  contentId: publishTaskTable.contentId,
+  contentSerial: contentTable.serial,
+  versionId: publishTaskTable.versionId,
+  versionNo: contentVersionTable.versionNo,
+  title: contentVersionTable.title,
+  topic: contentVersionTable.topic,
+  sourceType: contentTable.sourceType,
+  status: publishTaskTable.status,
+  publishMode: publishTaskTable.publishMode,
+  localDate: publishPlanTable.localDate,
+  localTime: publishPlanTable.localTime,
+  timezone: publishPlanTable.timezone,
+  scheduledAt: publishTaskTable.scheduledAt,
+  attemptNo: publishTaskTable.attemptNo,
+  pauseReason: publishTaskTable.pauseReason,
+  failureKind: publishTaskTable.failureKind,
+  failureReason: publishTaskTable.failureReason,
+  retryable: publishTaskTable.retryable,
+  startedAt: publishTaskTable.startedAt,
+  finishedAt: publishTaskTable.finishedAt,
+  createdAt: publishTaskTable.createdAt,
+  updatedAt: publishTaskTable.updatedAt,
+  supersedesTaskId: publishTaskTable.supersedesTaskId,
+  platform: channelAccountTable.platform,
+  handle: channelAccountTable.handle,
+  displayName: channelAccountTable.displayName,
+};
+
+/** 任务、计划、稿件、版本、账号联查；调用方必须加上按负责人过滤的条件。 */
+function summaryQuery(db: Db, where: SQL | undefined, limit?: number) {
+  const base = db
+    .select(summaryColumns)
+    .from(publishTaskTable)
+    .innerJoin(publishPlanTable, eq(publishPlanTable.id, publishTaskTable.planId))
+    .innerJoin(contentTable, eq(contentTable.id, publishTaskTable.contentId))
+    .innerJoin(contentVersionTable, eq(contentVersionTable.id, publishTaskTable.versionId))
+    .innerJoin(channelAccountTable, eq(channelAccountTable.id, publishTaskTable.accountId))
+    .where(where)
+    .orderBy(desc(publishTaskTable.serial));
+  if (limit === undefined) return base;
+  return base.limit(limit);
+}
+
+/** 补上有效回执并整理成对外的结构。 */
+async function toSummaries(db: Db, rows: SummaryRow[]): Promise<PublishTaskSummary[]> {
+  const taskIds = rows.map((row) => row.id);
+  const receipts =
+    taskIds.length === 0
+      ? []
+      : await db
+          .select({
+            taskId: receiptTable.taskId,
+            postUrl: receiptTable.postUrl,
+            actualAt: receiptTable.actualAt,
+          })
+          .from(receiptTable)
+          .where(and(inArray(receiptTable.taskId, taskIds), eq(receiptTable.status, "valid")))
+          .orderBy(desc(receiptTable.actualAt));
+  // 一个任务最多一条有效回执；万一出现多条，取最近的一条。
+  const receiptByTask = new Map(receipts.map((receipt) => [receipt.taskId, receipt]));
+
+  return rows.map((row) => {
+    const receipt = receiptByTask.get(row.id);
+    return {
+      id: row.id,
+      code: formatCode(taskCode, row.serial),
+      contentId: row.contentId,
+      contentCode: formatCode("CT", row.contentSerial),
+      versionId: row.versionId,
+      versionNo: row.versionNo,
+      title: row.title,
+      topic: row.topic,
+      sourceType: row.sourceType,
+      status: row.status,
+      publishMode: row.publishMode,
+      localDate: row.localDate,
+      localTime: row.localTime,
+      timezone: row.timezone,
+      scheduledAt: row.scheduledAt ?? row.createdAt,
+      attemptNo: row.attemptNo,
+      pauseReason: row.pauseReason,
+      failureKind: row.failureKind,
+      failureReason: row.failureReason,
+      retryable: row.retryable,
+      startedAt: row.startedAt,
+      finishedAt: row.finishedAt,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      account: { platform: row.platform, handle: row.handle, displayName: row.displayName },
+      receipt: receipt ? { postUrl: receipt.postUrl, actualAt: receipt.actualAt } : null,
+    };
+  });
+}
+
+/** 本人的发布任务。只返回负责人本人的数据，越权 ID 一律查不到。 */
+export async function listPublishTasks(
+  db: Db,
+  actor: Actor,
+  raw: unknown,
+): Promise<{ items: PublishTaskSummary[]; nextCursor: number | null }> {
+  requireScope(actor, "publish:confirm");
+  const input = parseInput(listTasksQuery, raw);
+  const rows = await summaryQuery(
+    db,
+    and(
+      eq(contentTable.ownerId, actor.userId),
+      input.tab ? inArray(publishTaskTable.status, [...TAB_STATUSES[input.tab]]) : undefined,
+      input.contentId ? eq(publishTaskTable.contentId, input.contentId) : undefined,
+      input.cursor ? lt(publishTaskTable.serial, input.cursor) : undefined,
+    ),
+    input.limit + 1,
+  );
+  const page = rows.slice(0, input.limit);
+  return {
+    items: await toSummaries(db, page),
+    nextCursor: rows.length > input.limit ? (page.at(-1)?.serial ?? null) : null,
+  };
+}
+
+export async function getPublishTask(db: Db, actor: Actor, taskId: string): Promise<PublishTaskView> {
+  requireScope(actor, "publish:confirm");
+  const [row] = await summaryQuery(db, eq(publishTaskTable.id, taskId), 1);
+  // 不属于本人的任务与不存在的任务返回相同结果，不泄露它是否存在。
+  if (!row) throw new DomainError("NOT_FOUND", "任务不存在或无权访问");
+  assertOwned(actor, row.ownerId);
+
+  const [summary] = await toSummaries(db, [row]);
+  const events = await db
+    .select({
+      id: taskEventTable.id,
+      event: taskEventTable.event,
+      fromStatus: taskEventTable.fromStatus,
+      toStatus: taskEventTable.toStatus,
+      reason: taskEventTable.reason,
+      actorVia: taskEventTable.actorVia,
+      createdAt: taskEventTable.createdAt,
+    })
+    .from(taskEventTable)
+    .where(eq(taskEventTable.taskId, taskId))
+    .orderBy(taskEventTable.id);
+  if (!summary) throw new DomainError("INTERNAL", "任务读取失败");
+
+  // 锁定的稿件：版本行不再变化（改稿会新建版本），直接读它和确认那一刻的图片。
+  const [version] = await db
+    .select({
+      versionNo: contentVersionTable.versionNo,
+      topic: contentVersionTable.topic,
+      title: contentVersionTable.title,
+      body: contentVersionTable.body,
+      hashtags: contentVersionTable.hashtags,
+    })
+    .from(contentVersionTable)
+    .where(eq(contentVersionTable.id, row.versionId));
+  const [confirmation] = await db
+    .select({
+      createdAt: confirmationTable.createdAt,
+      result: confirmationTable.result,
+      checklist: confirmationTable.checklist,
+    })
+    .from(confirmationTable)
+    .where(eq(confirmationTable.versionId, row.versionId))
+    .orderBy(desc(confirmationTable.createdAt), desc(confirmationTable.id))
+    .limit(1);
+  const assets = version ? await db.transaction((tx) => loadVersionAssets(tx, row.versionId)) : [];
+
+  const receiptRows = await db
+    .select({
+      id: receiptTable.id,
+      postUrl: receiptTable.postUrl,
+      actualAt: receiptTable.actualAt,
+      status: receiptTable.status,
+      reason: receiptTable.reason,
+      correctionOfId: receiptTable.correctionOfId,
+      createdAt: receiptTable.createdAt,
+    })
+    .from(receiptTable)
+    .where(eq(receiptTable.taskId, taskId))
+    .orderBy(desc(receiptTable.createdAt), desc(receiptTable.id));
+  const receiptById = new Map(receiptRows.map((receipt) => [receipt.id, receipt]));
+
+  const supersedes = row.supersedesTaskId
+    ? await db
+        .select({ serial: publishTaskTable.serial })
+        .from(publishTaskTable)
+        .where(eq(publishTaskTable.id, row.supersedesTaskId))
+    : [];
+  const [supersededBy] = await db
+    .select({ serial: publishTaskTable.serial })
+    .from(publishTaskTable)
+    .where(eq(publishTaskTable.supersedesTaskId, taskId))
+    .orderBy(desc(publishTaskTable.serial))
+    .limit(1);
+
+  return {
+    ...summary,
+    events,
+    version: {
+      versionNo: version?.versionNo ?? row.versionNo,
+      topic: version?.topic ?? "",
+      title: version?.title ?? row.title,
+      body: version?.body ?? "",
+      hashtags: version?.hashtags ?? [],
+      assets,
+      confirmation: confirmation
+        ? {
+            at: confirmation.createdAt,
+            result: confirmation.result,
+            note: typeof confirmation.checklist.note === "string" ? confirmation.checklist.note : "",
+          }
+        : null,
+    },
+    receipts: receiptRows.map((receipt) => {
+      const previous = receipt.correctionOfId ? receiptById.get(receipt.correctionOfId) : undefined;
+      return {
+        id: receipt.id,
+        postUrl: receipt.postUrl,
+        actualAt: receipt.actualAt,
+        status: receipt.status,
+        reason: receipt.reason,
+        createdAt: receipt.createdAt,
+        previous: previous ? { postUrl: previous.postUrl, actualAt: previous.actualAt } : null,
+      };
+    }),
+    replaced: {
+      supersedesCode: supersedes[0] ? formatCode(taskCode, supersedes[0].serial) : null,
+      supersededByCode: supersededBy ? formatCode(taskCode, supersededBy.serial) : null,
+    },
+  };
+}
+
+/** 锁定任务行并核对归属；不属于本人的任务与不存在的任务返回相同结果。 */
+async function lockOwnedTask(tx: Tx, actor: Actor, taskId: string) {
+  const [task] = await tx
+    .select()
+    .from(publishTaskTable)
+    .where(eq(publishTaskTable.id, taskId))
+    .for("update");
+  if (!task) throw new DomainError("NOT_FOUND", "任务不存在或无权访问");
+  const [content] = await tx
+    .select({ ownerId: contentTable.ownerId })
+    .from(contentTable)
+    .where(eq(contentTable.id, task.contentId));
+  if (!content) throw new DomainError("NOT_FOUND", "任务不存在或无权访问");
+  assertOwned(actor, content.ownerId);
+  return task;
+}
+
+/** 发布账号的链接规则用到的两项。 */
+async function accountIdentity(tx: Tx, accountId: string) {
+  const [account] = await tx
+    .select({ platform: channelAccountTable.platform, handle: channelAccountTable.handle })
+    .from(channelAccountTable)
+    .where(eq(channelAccountTable.id, accountId));
+  return account ?? { platform: "", handle: "" };
+}
+
+/**
+ * 人工办理发布任务。任务页的按钮都走这里：
+ * 开始办理、登记原帖回执、对账确认未发或仍未知、取消、恢复、检查是否到期。
+ */
+export async function operateTask(
+  db: Db,
+  actor: Actor,
+  taskId: string,
+  raw: unknown,
+): Promise<OperateTaskResult> {
+  requireScope(actor, "publish:confirm");
+  const input = parseInput(operateTaskInput, raw);
+  const now = new Date();
+  let notice: string | null = null;
+
+  await db.transaction(async (tx) => {
+    const task = await lockOwnedTask(tx, actor, taskId);
+
+    switch (input.action) {
+      case "start":
+        await applyTaskEvent(tx, { taskId, event: "start_manual", actor });
+        break;
+      case "record_receipt": {
+        const actualAt = new Date(input.actualAt);
+        assertReceiptTime(actualAt, task.createdAt, now);
+        const postUrl = normalizePostUrl(input.postUrl);
+        const account = await accountIdentity(tx, task.accountId);
+        assertReceiptAccount(account.platform, account.handle, postUrl);
+        try {
+          await tx.insert(receiptTable).values({
+            taskId: task.id,
+            accountId: task.accountId,
+            postId: input.postId ?? null,
+            postUrl,
+            dedupKey: input.postId ?? postUrl,
+            actualAt,
+            operatorId: actor.userId,
+          });
+        } catch (error) {
+          if (isUniqueViolation(error)) throw receiptRejected("duplicate");
+          throw error;
+        }
+        // 还没点“开始办理”就直接登记：补记办理过程，流水里两步都在。
+        if (task.status === "pending_manual") {
+          await applyTaskEvent(tx, { taskId, event: "start_manual", actor });
+        }
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "reconcile_published",
+          evidence: { verifiedReceipt: true },
+          actor,
+          reason: input.reason,
+        });
+        break;
+      }
+      case "not_published":
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "reconcile_not_published",
+          evidence: { confirmedNotPublished: true },
+          actor,
+          reason: input.reason,
+        });
+        break;
+      case "still_unknown":
+        await applyTaskEvent(tx, { taskId, event: "reconcile_unknown", actor, reason: input.reason });
+        break;
+      case "cancel":
+        await applyTaskEvent(tx, { taskId, event: "cancel", actor, reason: input.reason });
+        break;
+      case "resume":
+        await assertResumable(tx, actor, task.versionId, task.publishMode);
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "resume",
+          // 只有从未开始执行的暂停任务才能直接恢复；开始过的必须先对账确认未发。
+          evidence: { neverStartedOrConfirmedNotPublished: task.startedAt === null, precheckPassed: true },
+          actor,
+        });
+        break;
+      case "check_due": {
+        if (task.status !== "pending") {
+          throw new DomainError("INVALID_TRANSITION", "只有待执行的任务需要检查是否到期");
+        }
+        if ((task.scheduledAt?.getTime() ?? 0) > now.getTime()) {
+          notice = "尚未到期。到了计划时间会自动检查并执行。";
+          break;
+        }
+        // 到期后先做发布前复查，和自动派发前的检查一致：不通过就转为暂停待复核，不自动补发。
+        try {
+          await assertResumable(tx, actor, task.versionId, task.publishMode);
+        } catch (error) {
+          if (!isDomainError(error)) throw error;
+          // 复查的报错本身已经写明“复查未通过：原因”。
+          const reason = error.message;
+          await applyTaskEvent(tx, {
+            taskId,
+            event: "dispatch",
+            evidence: { precheckPassed: false },
+            actor,
+            reason,
+          });
+          notice = `${reason}。任务已转为暂停待复核。`;
+          break;
+        }
+        // 这里只做检查，不执行发布：自动发帖的执行器还没有接通，接通后由它按计划时间派发。
+        notice = "已到期，复查通过。自动发帖还没有接通执行，暂时不会自动发布；可以改用人工发帖。";
+        break;
+      }
+    }
+  });
+
+  return { ...(await getPublishTask(db, actor, taskId)), notice };
+}
+
+/**
+ * 更正发布回执（PRD 3.5.4 / 4.4“成功 → 更正回执”）。
+ * 链接或时间录错：旧回执标为已更正，新回执接替，任务仍是成功，原值和新值都留着。
+ * 误记成功：撤销有效成功标记，任务回到待对账，确认未发后才能重新办理。
+ */
+export async function correctReceipt(
+  db: Db,
+  actor: Actor,
+  taskId: string,
+  raw: unknown,
+): Promise<PublishTaskView> {
+  requireScope(actor, "publish:confirm");
+  const input = parseInput(correctReceiptInput, raw);
+  const now = new Date();
+
+  await db.transaction(async (tx) => {
+    const task = await lockOwnedTask(tx, actor, taskId);
+    if (task.status !== "succeeded") {
+      throw new DomainError("INVALID_TRANSITION", "只有成功的任务可以更正回执");
+    }
+    const [current] = await tx
+      .select()
+      .from(receiptTable)
+      .where(and(eq(receiptTable.taskId, task.id), eq(receiptTable.status, "valid")))
+      .for("update");
+    if (!current) throw new DomainError("CONFLICT", "这个任务没有有效的成功回执，无法更正");
+
+    if (input.kind === "link_or_time") {
+      const actualAt = new Date(input.actualAt);
+      assertReceiptTime(actualAt, task.createdAt, now);
+      const postUrl = normalizePostUrl(input.postUrl);
+      const account = await accountIdentity(tx, task.accountId);
+      assertReceiptAccount(account.platform, account.handle, postUrl);
+      // 先让旧回执让出唯一键，再写新回执：同一个任务自始至终只有一条有效成功回执。
+      await tx.update(receiptTable).set({ status: "corrected" }).where(eq(receiptTable.id, current.id));
+      try {
+        await tx.insert(receiptTable).values({
+          taskId: task.id,
+          accountId: task.accountId,
+          postId: input.postId ?? null,
+          postUrl,
+          dedupKey: input.postId ?? postUrl,
+          actualAt,
+          operatorId: actor.userId,
+          correctionOfId: current.id,
+          reason: input.reason,
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) throw receiptRejected("duplicate");
+        throw error;
+      }
+      await writeAudit(tx, {
+        actor,
+        objectType: "publish_receipt",
+        objectId: current.id,
+        action: "receipt.correct",
+        reason: input.reason,
+        metadata: {
+          taskId: task.id,
+          previous: { postUrl: current.postUrl, actualAt: current.actualAt.toISOString() },
+          next: { postUrl, actualAt: actualAt.toISOString() },
+        },
+      });
+    } else {
+      await tx
+        .update(receiptTable)
+        .set({
+          status: "void",
+          // 这条回执本身是更正得来的时，它记着当时更正的原因，不能被撤销原因盖掉（PRD 4.4）。
+          // 撤销的原因另有去处：下面的状态流水和审计记录。
+          ...(current.correctionOfId ? {} : { reason: input.reason }),
+        })
+        .where(eq(receiptTable.id, current.id));
+      await applyTaskEvent(tx, { taskId, event: "revoke_success", actor, reason: input.reason });
+      await writeAudit(tx, {
+        actor,
+        objectType: "publish_receipt",
+        objectId: current.id,
+        action: "receipt.revoke",
+        fromStatus: "valid",
+        toStatus: "void",
+        reason: input.reason,
+        metadata: {
+          taskId: task.id,
+          receiptId: current.id,
+          postUrl: current.postUrl,
+          actualAt: current.actualAt.toISOString(),
+        },
+      });
+    }
+  });
+
+  return getPublishTask(db, actor, taskId);
+}
+
+/** 恢复或到期检查前的复查：稿件没有新版本、账号仍可用于该发布方式、素材许可仍然有效。 */
+async function assertResumable(
+  tx: Tx,
+  actor: Actor,
+  versionId: string,
+  publishMode: PublishMode,
+): Promise<void> {
+  const [version] = await tx
+    .select({ contentId: contentVersionTable.contentId })
+    .from(contentVersionTable)
+    .where(eq(contentVersionTable.id, versionId));
+  const [content] = await tx
+    .select({ currentVersionId: contentTable.currentVersionId })
+    .from(contentTable)
+    .where(eq(contentTable.id, version?.contentId ?? ""));
+  if (!version || !content || content.currentVersionId !== versionId) {
+    throw new DomainError("INVALID_TRANSITION", "复查未通过：稿件已有更新的版本，请重新确认发布");
+  }
+  const [account] = await tx
+    .select({ manualEnabled: channelAccountTable.manualEnabled, apiStatus: channelAccountTable.apiStatus })
+    .from(channelAccountTable)
+    .limit(1);
+  if (!account) throw new DomainError("INVALID_TRANSITION", "复查未通过：发布账号未配置");
+  if (publishMode === "api" ? account.apiStatus !== "admitted" : !account.manualEnabled) {
+    throw new DomainError("INVALID_TRANSITION", "复查未通过：该账号现在不能用于这种发布方式");
+  }
+  const linked = await tx
+    .select({ assetId: contentAssetTable.assetId })
+    .from(contentAssetTable)
+    .where(eq(contentAssetTable.versionId, versionId));
+  const assetIds = linked.map((row) => row.assetId);
+  if (assetIds.length === 0) return;
+  const assets = await tx
+    .select({ id: assetTable.id })
+    .from(assetTable)
+    .where(inArray(assetTable.id, assetIds));
+  await assertAssetsUsable(
+    tx,
+    actor,
+    assets.map((asset) => asset.id),
+    new Date(),
+  );
+}

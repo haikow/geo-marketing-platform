@@ -1,0 +1,27 @@
+# 本地开发基础设施：只绑定 127.0.0.1，端口避开本机已有的 5432。
+# 用法：docker compose up -d postgres   （只装了独立版时用 docker-compose）
+name: geo-platform
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    container_name: geo-platform-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: geo
+      POSTGRES_PASSWORD: geo_dev_only
+      POSTGRES_DB: geo_platform
+      TZ: UTC
+    ports:
+      - "127.0.0.1:5433:5432"
+    # postgres 18+ 的数据目录在 /var/lib/postgresql/<版本>/docker 下，挂载父目录。
+    volumes:
+      - geo-platform-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U geo -d geo_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  geo-platform-pg:

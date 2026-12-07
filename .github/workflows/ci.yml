@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 集成测试对着真实的 PostgreSQL 跑（会在目标库旁边自动建一个 *_test 库），
+    # 迁移、种子和构建也要读得到配置。没有数据库时测试会直接失败，不会被跳过。
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: geo
+          POSTGRES_PASSWORD: geo_dev_only
+          POSTGRES_DB: geo_platform
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U geo -d geo_platform"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://geo:geo_dev_only@127.0.0.1:5433/geo_platform
+      # 只供 CI 使用，不是任何真实环境的密钥。
+      BETTER_AUTH_SECRET: ci-only-secret-not-used-by-any-real-environment
+      BETTER_AUTH_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v7
+      # 显式写明 pnpm 版本，与 package.json 的 packageManager 保持一致。
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      # 在空库上把迁移和种子各走一遍，确认新环境能从零搭起来。
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm build

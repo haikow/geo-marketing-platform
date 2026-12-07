@@ -1,0 +1,1 @@
+ALTER TABLE "asset" ADD COLUMN "purpose" text DEFAULT '社媒图文' NOT NULL;

@@ -1,0 +1,24 @@
+{
+  "name": "@geo-platform/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "后台进程：消费 AI 生成任务。与 web 分开部署，共用同一个 Postgres。",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "smoke": "tsx src/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@geo-platform/config": "workspace:*",
+    "@geo-platform/core": "workspace:*",
+    "@geo-platform/db": "workspace:*",
+    "@geo-platform/jobs": "workspace:*",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^26",
+    "typescript": "7.0.2"
+  }
+}

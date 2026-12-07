@@ -1,0 +1,69 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796543714954,
+      "tag": "0000_init_p0",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796547440983,
+      "tag": "0001_login_throttle_and_plan_request",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796573741981,
+      "tag": "0002_custom",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796577590660,
+      "tag": "0003_idea_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796584225538,
+      "tag": "0004_geo_evidence_and_app_promotion",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796584673785,
+      "tag": "0005_promotion_binding_request",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796585132814,
+      "tag": "0006_promotion_event_serial",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796585257405,
+      "tag": "0007_store_report_request",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796612446723,
+      "tag": "0008_custom",
+      "breakpoints": true
+    }
+  ]
+}

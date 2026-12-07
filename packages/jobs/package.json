@@ -1,0 +1,22 @@
+{
+  "name": "@geo-platform/jobs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "后台队列：pg-boss 的连接、队列定义与 core 队列接口的适配。web 入队，worker 消费。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@geo-platform/config": "workspace:*",
+    "@geo-platform/core": "workspace:*",
+    "pg-boss": "12.41.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26",
+    "typescript": "7.0.2"
+  }
+}

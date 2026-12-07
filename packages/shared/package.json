@@ -1,0 +1,23 @@
+{
+  "name": "@geo-platform/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "领域常量、状态机、展示状态映射与指标口径。纯函数，不依赖数据库和框架。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "4.6.7",
+    "@date-fns/tz": "1.5.0",
+    "date-fns": "4.4.0"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

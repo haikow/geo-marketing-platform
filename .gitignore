@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# builds & caches
+dist/
+build/
+*.tsbuildinfo
+.turbo/
+coverage/
+
+# environment
+.env
+.env.*
+!.env.example
+
+# 本地上传的文件（ASSET_DIR）
+.data/
+
+# logs
+logs/
+*.log
+npm-debug.log*
+
+# misc
+.DS_Store

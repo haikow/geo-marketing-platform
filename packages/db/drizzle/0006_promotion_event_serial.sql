@@ -1,0 +1,3 @@
+DROP INDEX "promotion_event_action_uq";--> statement-breakpoint
+ALTER TABLE "promotion_event" ADD COLUMN "serial" integer NOT NULL GENERATED ALWAYS AS IDENTITY (sequence name "promotion_event_serial_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1);--> statement-breakpoint
+CREATE UNIQUE INDEX "promotion_event_action_uq" ON "promotion_event" USING btree ("entry_code","kind",coalesce("platform", ''),"action_key") WHERE "promotion_event"."counted" = true;

@@ -1,0 +1,113 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/*
+ * 组件库里的 dark: 样式只在 html 带 .dark 时生效。应用没有深色主题，这里必须显式声明，
+ * 否则 Tailwind 会按系统外观在深色模式下套用它们，把原型的配色弄乱。
+ */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  /* 不连 Google 字体：用系统中自带的中英文字体，内网也能正常显示。 */
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 配色取自交互原型：藏青侧栏、蓝色主按钮、浅灰蓝底。深色文字统一用藏青，次要信息用灰蓝。 */
+  --background: #f0f4fa;
+  --foreground: #182d4b;
+  --card: #ffffff;
+  --card-foreground: #182d4b;
+  --popover: #ffffff;
+  --popover-foreground: #182d4b;
+  --primary: #0d63dc;
+  --primary-foreground: #ffffff;
+  --secondary: #f5f8fc;
+  --secondary-foreground: #182d4b;
+  --muted: #f0f4fa;
+  --muted-foreground: #516582;
+  --accent: #eaf3ff;
+  --accent-foreground: #182d4b;
+  --destructive: #a42c25;
+  --border: #dce5f0;
+  --input: #b8c9e0;
+  --ring: #0d63dc;
+  --chart-1: #0d63dc;
+  --chart-2: #1668dc;
+  --chart-3: #28529b;
+  --chart-4: #516582;
+  --chart-5: #b8c9e0;
+  --radius: 0.4rem;
+  --sidebar: #102449;
+  --sidebar-foreground: #d4e2f5;
+  --sidebar-primary: #0d63dc;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #28529b;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: transparent;
+  --sidebar-ring: #28529b;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+/* 弹窗遮罩：原型用的是半透明的深藏青，比纯黑柔和。 */
+@layer components {
+  .dialog-backdrop {
+    background: rgb(13 31 64 / 50%);
+  }
+}
