@@ -69,6 +69,7 @@
 ## 本地环境
 
 - 环境变量在仓库根目录的 `.env`（不入库，模板是 `.env.example`），所有包共用这一份。
+- **turbo 任务不继承 shell 的环境变量**（turbo 2 默认严格模式，本地靠 config 读 `.env` 兜底，CI 里没有 `.env`）。CI 或脚本要传给 `pnpm test` / `pnpm build` 的变量，先加进 `turbo.json` 的 `globalEnv`（现在是 `DATABASE_URL`、`BETTER_AUTH_SECRET`、`BETTER_AUTH_URL`、`TRUSTED_ORIGINS`，和 CI 工作流里注入的保持一致）。
 - 端口：PostgreSQL `5433`（避开本机已有的 5432）、网页 `3000`、Ollama `11434`。
 - 默认模型是本机 Ollama 的 `qwen3.8:27b-mlx`（约 18 GB），很吃内存、跑得慢，所以默认超时是 10 分钟。实测数据见 README 的“模型接入”。
 - **量模型耗时或验证生成时不要改 `packages/*`。** worker 是 `tsx watch`，文件一变就重启，进行中的任务会被打断，要等失联门槛过了才恢复。
