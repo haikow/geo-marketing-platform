@@ -251,5 +251,7 @@ const SCOPE_HINT: Record<Scope, string> = {
   "publish:confirm": "确认发布：替你提交发布计划（不等于已经发布）",
   "geo:read": "查看监测证据",
   "geo:write": "登记监测证据",
+  "viral:read": "查看爆款库与达人库",
+  "viral:write": "写拆解、认领达人、登记建联（经令牌写的稿子进入“待确认”）",
   admin: "受控后台管理（不授予 bot）",
 };
