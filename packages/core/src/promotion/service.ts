@@ -110,7 +110,7 @@ export interface PromotionFunnelView {
 export interface PromotionEventView {
   /** 活动记录编号 ACT-1001 */
   code: string;
-  kind: "entry_visit" | "landing_arrival" | "store_click";
+  kind: "entry_visit" | "landing_arrival" | "store_click" | "smart_visit";
   platform: StorePlatform | null;
   /** 是否计入统计；重试等排除记录照常列出 */
   counted: boolean;

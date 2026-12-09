@@ -1,8 +1,9 @@
-// AI 接入：管理员在这里配置模型（本地 Ollama 或中转的 OpenAI 兼容接口），员工在这里管理自己的 bot 令牌。
+// AI 接入：管理员在这里配置模型（本地 Ollama 或中转的 OpenAI 兼容接口）和 Shlink 短链服务，员工在这里管理自己的 bot 令牌。
 
 import { getCore } from "@geo-platform/core";
 import { headers } from "next/headers";
 import { LlmSettingsForm } from "@/components/app/llm-settings-form";
+import { ShlinkSettingsForm } from "@/components/app/shlink-settings-form";
 import { TokenManager } from "@/components/app/token-manager";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { requirePageActor } from "@/lib/server/pages";
@@ -15,10 +16,11 @@ export default async function SettingsPage() {
   const headerStore = await headers();
   const host = headerStore.get("x-forwarded-host") ?? headerStore.get("host") ?? "localhost";
   const protocol = headerStore.get("x-forwarded-proto") ?? "http";
-  // 模型配置只有管理范围能看和改；普通员工只看到令牌管理。
-  const [tokens, llm] = await Promise.all([
+  // 模型配置和 Shlink 配置只有管理范围能看和改；普通员工只看到令牌管理。
+  const [tokens, llm, shlink] = await Promise.all([
     core.identity.listBotTokens(actor),
     actor.scopes.includes("admin") ? core.settings.getLlm(actor) : null,
+    actor.scopes.includes("admin") ? core.settings.getShlink(actor) : null,
   ]);
 
   return (
@@ -34,6 +36,11 @@ export default async function SettingsPage() {
           settings={{ ...llm, updatedAt: llm.updatedAt ? formatDateTime(llm.updatedAt) : null }}
         />
       )}
+      {shlink && (
+        <ShlinkSettingsForm
+          settings={{ ...shlink, updatedAt: shlink.updatedAt ? formatDateTime(shlink.updatedAt) : null }}
+        />
+      )}
       <TokenManager
         tokens={tokens.map((token) => ({
           id: token.id,
@@ -46,7 +53,7 @@ export default async function SettingsPage() {
           expired: token.expiresAt !== null && token.expiresAt.getTime() <= Date.now(),
           revokedAt: token.revokedAt ? formatDate(token.revokedAt) : null,
         }))}
-        // 能授予的范围不超过本人拥有的；默认不给“确认发布”。
+        // 能授予的范围不超过本人拥有的；默认不给"确认发布"。
         grantableScopes={actor.scopes}
         origin={`${protocol}://${host}`}
       />

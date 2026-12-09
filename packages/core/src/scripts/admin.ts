@@ -35,6 +35,10 @@ const HELP = `受控后台命令（输出 JSON）：
   viral-source-get                        爆款库读取的数据来源目录（instaHub 的 pc 目录）
   viral-source-set --dir 绝对路径          保存数据来源目录；页面上“从 instaHub 导入”读的就是它
                 导入本身用 pnpm viral:import [--dir 路径]：要复制媒体文件，所以在网页工程里执行
+  shlink-get                               Shlink 短链服务的当前配置（不含密钥明文）
+  shlink-set    [--base-url 地址] [--public-url 公开前缀] [--domain 短链域名]
+                [--api-key 密钥 | --clear-api-key] [--timeout-seconds 秒]
+  shlink-ping                              用当前生效的配置检查 Shlink 连通
 
 bot 令牌默认范围：${DEFAULT_BOT_SCOPES.join(", ")}（不含确认发布）
 可选范围：${ALL_SCOPES.join(", ")}
@@ -216,6 +220,31 @@ async function main(): Promise<unknown> {
       return core.viral.getSource(actor);
     case "viral-source-set":
       return core.viral.setSource(actor, { dir: requiredFlag(args, "dir") });
+    case "shlink-get":
+      return core.settings.getShlink(actor);
+    case "shlink-set": {
+      if (args.flags.has("api-key") && args.flags.has("clear-api-key")) {
+        throw new CliError("--api-key 与 --clear-api-key 不能同时使用");
+      }
+      const apiKey = flag(args, "api-key") ?? (args.flags.has("clear-api-key") ? "" : undefined);
+      const timeoutSeconds = flag(args, "timeout-seconds");
+      const timeoutMs = timeoutSeconds === undefined ? undefined : Number(timeoutSeconds) * 1000;
+      if (timeoutMs !== undefined && !Number.isInteger(timeoutMs)) {
+        throw new CliError("--timeout-seconds 必须是整数");
+      }
+      const input: Record<string, unknown> = {};
+      const baseUrl = flag(args, "base-url");
+      if (baseUrl !== undefined) input.baseUrl = baseUrl;
+      const publicUrl = flag(args, "public-url");
+      if (publicUrl !== undefined) input.publicUrl = publicUrl;
+      const domain = flag(args, "domain");
+      if (domain !== undefined) input.domain = domain;
+      if (apiKey !== undefined) input.apiKey = apiKey;
+      if (timeoutMs !== undefined) input.timeoutMs = timeoutMs;
+      return core.settings.updateShlink(input, actor);
+    }
+    case "shlink-ping":
+      return core.settings.pingShlink();
     default:
       throw new CliError(`未知命令：${args.command}\n\n${HELP}`);
   }

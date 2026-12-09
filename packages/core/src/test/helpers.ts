@@ -84,7 +84,7 @@ export interface EnqueuedJob {
 /** 不连真实队列和模型：入队的任务留在数组里，由测试决定何时执行。 */
 export function createTestCore(
   llm: LlmGateway = scriptedGateway(),
-  overrides: { assetStore?: AssetStore | null } = {},
+  overrides: { assetStore?: AssetStore | null; shortLinkProvider?: import("../promotion/shlink.ts").ShortLinkProvider } = {},
 ): { core: Core; enqueued: EnqueuedJob[] } {
   const enqueued: EnqueuedJob[] = [];
   const queue: Queue = {
@@ -92,7 +92,7 @@ export function createTestCore(
       enqueued.push({ name, payload });
     },
   };
-  return { core: createCore({ llm, queue, ...overrides }), enqueued };
+  return { core: createCore({ llm, queue, shortLinkProvider: overrides.shortLinkProvider, ...overrides }), enqueued };
 }
 
 export async function seedCatalogForTest(): Promise<void> {

@@ -72,6 +72,15 @@ export type {
   StoreReportView,
 } from "./promotion/service.ts";
 export type {
+  ChannelTargetView,
+  MasterLinkView,
+  PromotionMappingRow,
+  PromotionPlatformView,
+  ShlinkSyncResult,
+} from "./promotion/master-links.ts";
+export type { ShlinkSettingsView, ShlinkSettingSource } from "./promotion/shlink-settings.ts";
+export type { ShlinkTestResult } from "./promotion/shlink.ts";
+export type {
   LockedVersionView,
   OperateTaskResult,
   PublishTaskEventView,

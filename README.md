@@ -353,6 +353,9 @@ pnpm admin app-promotion-get                       # App 推广的接入配置
 pnpm admin app-promotion-set --app-name "AIGUTTA Pendant App" --campaign-code CAMP-APP-US \
   --ios-store-url "https://apps.apple.com/…" --android-store-url "https://play.google.com/…" \
   --landing-url "https://…/app" --integration-status pending --note "待联调"
+pnpm admin shlink-get                              # Shlink 短链服务的当前配置（不含密钥明文）
+pnpm admin shlink-set --base-url http://127.0.0.1:8080 --api-key <key>  # 只改要改的项
+pnpm admin shlink-ping                             # 用当前生效的配置检查 Shlink 连通
 ```
 
 命令名后面直接跟参数，不要加 `--`。结果是 JSON；经 pnpm 运行时第一行是 pnpm 回显的命令本身，要拿纯 JSON 给程序读的话加 `--silent`，例如 `pnpm --silent admin user-list`。出错时退出码非零，错误写在标准错误里。密码和令牌明文只在创建时显示这一次。

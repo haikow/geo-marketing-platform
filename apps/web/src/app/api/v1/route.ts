@@ -275,6 +275,69 @@ export async function GET(request: Request) {
         description:
           "用提交的配置真的调用一次模型，验证连得上、也能按格式返回；什么都不传就测当前生效的配置。不改动已保存的配置（需要管理范围）",
       },
+      {
+        method: "GET",
+        path: "/api/v1/settings/shlink",
+        description:
+          "Shlink 短链服务的当前配置：接口地址、公开前缀、域名、超时，各项来自页面配置还是环境变量（不含密钥明文；需要管理范围）",
+      },
+      {
+        method: "PUT",
+        path: "/api/v1/settings/shlink",
+        description:
+          "保存 Shlink 配置，只传要改的项；apiKey 省略表示不变，传空字符串表示清除（需要管理范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/settings/shlink/test",
+        description:
+          "用提交的配置真的连接一次 Shlink，验证连得上且 API Key 有效。不改动已保存的配置（需要管理范围）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/promotion/platforms",
+        description: "推广平台字典（Instagram、TikTok 等），登录后可读",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/platforms",
+        description: "新增自定义推广平台（带 requestId；需要管理范围）",
+      },
+      {
+        method: "PATCH",
+        path: "/api/v1/promotion/platforms/{id}",
+        description: "修改推广平台的显示名称或启用状态（需要管理范围）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/promotion/master-links?contentId=",
+        description: "取某篇稿件对应的主推广链接（需要管理范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/master-links",
+        description: "确保一条主推广链接（带 requestId，幂等；需要管理范围）",
+      },
+      {
+        method: "PUT",
+        path: "/api/v1/promotion/master-links/{id}/targets",
+        description: "修改主推广链接的双店目标与归因配置，新建版本（带 requestId；需要管理范围）",
+      },
+      {
+        method: "PUT",
+        path: "/api/v1/promotion/master-links/{id}/channel-targets",
+        description: "设置或更新某个渠道的 iOS/Android 官方活动目标（带 requestId；需要管理范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/master-links/{id}/verify",
+        description: "登记发前双端试跳核验结果（需要管理范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/shlink-sync",
+        description: "从 Shlink 拉取访问事件并幂等入库，同步渠道来源（管理员或 publish:confirm 权限）",
+      },
     ],
     // 推广链路上的三个动作由访客触发，不走鉴权，所以单独列出，也不做成 bot 工具。
     publicEndpoints: [
@@ -294,6 +357,20 @@ export async function GET(request: Request) {
         path: "/api/promotion/store/{code}/{ios|android}?a=动作编号",
         description:
           "落地页的下载按钮：记一次商店跳转，再转到已核验的商店地址；同一次点击的重试沿用同一个动作编号。不需要登录",
+      },
+    ],
+    smartLinkEndpoints: [
+      {
+        method: "GET",
+        path: "/r/{slug}?src=渠道&pub=发布实例&test=1",
+        description:
+          "智能推广短链：识别设备 → 若有渠道级目标则优先跳转，否则跳 iOS/Android 商店；无法识别设备时跳双店选择落地页。不需要登录",
+      },
+      {
+        method: "GET",
+        path: "/promo/{trackingId}",
+        description:
+          "双店选择落地页：设备无法自动识别时让访客手动选 iOS 或 Android。不需要登录",
       },
     ],
     mcp: {

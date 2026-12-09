@@ -95,6 +95,38 @@ import {
   updateLlmSettings,
 } from "./llm-settings.ts";
 import {
+  createPromotionPlatform,
+  ensureMasterLink,
+  getMasterLinkForContent,
+  listPromotionPlatforms,
+  listPromotionMappings,
+  type MasterLinkView,
+  type PromotionMappingRow,
+  type PromotionPlatformView,
+  serializeMappingsCsv,
+  type ShlinkSyncResult,
+  syncShlinkVisits,
+  updateMasterLinkTargets,
+  updatePromotionPlatform,
+  upsertChannelTarget,
+  verifyMasterLink,
+  resolveSmartRedirect,
+  getDualStoreFallbackPageData,
+} from "./promotion/master-links.ts";
+import {
+  getShlinkSettings,
+  type ShlinkSettingsView,
+  pingShlink,
+  testShlinkSettings,
+  updateShlinkSettings,
+} from "./promotion/shlink-settings.ts";
+import {
+  FakeShortLinkProvider,
+  HttpShlinkProvider,
+  type ShlinkTestResult,
+  type ShortLinkProvider,
+} from "./promotion/shlink.ts";
+import {
   bindPromotion,
   getBinding,
   getCampaignFunnel,
@@ -147,6 +179,8 @@ export interface CoreDeps {
   now: () => Date;
   /** 上传文件的存放处。应用在启动时接入；没有接入时不能上传。 */
   assetStore: AssetStore | null;
+  /** Shlink 短链服务提供者。测试里注入假的；不注入时使用真实 HTTP 客户端。 */
+  shortLinkProvider?: ShortLinkProvider;
 }
 
 export interface Core {
@@ -219,6 +253,26 @@ export interface Core {
     recordEntryVisit(raw: unknown): ReturnType<typeof recordEntryVisit>;
     recordArrival(raw: unknown): ReturnType<typeof recordArrival>;
     recordStoreClick(raw: unknown): ReturnType<typeof recordStoreClick>;
+    /** 主推广链接与平台字典：管理员维护，登录后可读 */
+    listPlatforms(includeDisabled?: boolean): ReturnType<typeof listPromotionPlatforms>;
+    createPlatform(actor: Actor, raw: unknown): ReturnType<typeof createPromotionPlatform>;
+    updatePlatform(actor: Actor, raw: unknown): ReturnType<typeof updatePromotionPlatform>;
+    /** 确保（或更新）一条主推广链接；幂等，重复提交返回已有记录 */
+    ensureMasterLink(actor: Actor, raw: unknown): ReturnType<typeof ensureMasterLink>;
+    updateMasterLinkTargets(actor: Actor, raw: unknown): ReturnType<typeof updateMasterLinkTargets>;
+    upsertChannelTarget(actor: Actor, raw: unknown): ReturnType<typeof upsertChannelTarget>;
+    verifyMasterLink(actor: Actor, raw: unknown): ReturnType<typeof verifyMasterLink>;
+    /** 取某篇稿件对应的主推广链接 */
+    getMasterLinkForContent(actor: Actor, contentId: string): ReturnType<typeof getMasterLinkForContent>;
+    /** 从 Shlink REST API 拉取访问事件并幂等入库；管理员或 publish:confirm 可用 */
+    syncShlinkVisits(actor: Actor, raw?: unknown): ReturnType<typeof syncShlinkVisits>;
+    /** /r/[slug] 智能跳转：设备识别 → 渠道分流 → 商店直跳或双店落地页 */
+    resolveSmartRedirect(input: Parameters<typeof resolveSmartRedirect>[1]): ReturnType<typeof resolveSmartRedirect>;
+    /** /promo/[trackingId] 双店落地页数据 */
+    getDualStoreFallbackPageData(code: string): ReturnType<typeof getDualStoreFallbackPageData>;
+    /** 全部推广链接的平铺映射（admin 导出 CSV 用） */
+    listMappings(actor: Actor): ReturnType<typeof listPromotionMappings>;
+    serializeMappingsCsv: typeof serializeMappingsCsv;
   };
   identity: {
     auth(): Auth;
@@ -265,6 +319,14 @@ export interface Core {
     currentLlm(): Promise<{ model: string; timeoutMs: number }>;
     /** 连通性检查（受控后台的 llm-ping）。 */
     pingLlm(): Promise<{ ok: boolean; detail?: string; model: string }>;
+    /** Shlink 短链服务的当前配置（不含密钥明文）。读取和修改都要求管理范围。 */
+    getShlink(actor: Actor): Promise<ShlinkSettingsView>;
+    /** 只传要改的项；apiKey 省略表示不变，传空字符串表示清除。 */
+    updateShlink(input: unknown, actor: Actor): Promise<ShlinkSettingsView>;
+    /** 用页面上填的值真的连接一次 Shlink，验证连得上且 API Key 有效。 */
+    testShlink(input: unknown, actor: Actor): Promise<ShlinkTestResult>;
+    /** 连通性检查（受控后台的 shlink-ping）。 */
+    pingShlink(): Promise<ShlinkTestResult>;
   };
   catalog: {
     getEffectiveCatalog(): Promise<EffectiveCatalog>;
@@ -335,6 +397,7 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
     assetStore: overrides.assetStore ?? globalThis.__geoPlatformAssetStore ?? null,
   };
   const { db } = deps;
+  const provider: ShortLinkProvider = overrides.shortLinkProvider ?? new HttpShlinkProvider();
   const auth = () => getAuth();
 
   // 受控操作一律写成 async 箭头函数：权限校验失败也走 Promise 拒绝，调用方统一 try/catch 即可。
@@ -387,6 +450,19 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       recordEntryVisit: (raw) => recordEntryVisit(db, raw),
       recordArrival: (raw) => recordArrival(db, raw),
       recordStoreClick: (raw) => recordStoreClick(db, raw),
+      listPlatforms: (includeDisabled = true) => listPromotionPlatforms(db, includeDisabled),
+      createPlatform: (actor, raw) => createPromotionPlatform(db, actor, raw),
+      updatePlatform: (actor, raw) => updatePromotionPlatform(db, actor, raw),
+      ensureMasterLink: (actor, raw) => ensureMasterLink(db, provider, actor, raw),
+      updateMasterLinkTargets: (actor, raw) => updateMasterLinkTargets(db, provider, actor, raw),
+      upsertChannelTarget: (actor, raw) => upsertChannelTarget(db, provider, actor, raw),
+      verifyMasterLink: (actor, raw) => verifyMasterLink(db, actor, raw),
+      getMasterLinkForContent: (actor, contentId) => getMasterLinkForContent(db, actor, contentId),
+      syncShlinkVisits: (actor, raw) => syncShlinkVisits(db, provider, actor, raw),
+      resolveSmartRedirect: (input) => resolveSmartRedirect(db, input),
+      getDualStoreFallbackPageData: (code) => getDualStoreFallbackPageData(db, code),
+      listMappings: (actor) => listPromotionMappings(db, actor),
+      serializeMappingsCsv,
     },
     identity: {
       auth,
@@ -430,6 +506,13 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
         return { model: config.LLM_MODEL, timeoutMs: config.LLM_TIMEOUT_MS };
       },
       pingLlm: () => pingLlm(db),
+      getShlink: async (actor) => {
+        requireScope(actor, "admin");
+        return db.transaction((tx) => getShlinkSettings(tx));
+      },
+      updateShlink: (input, actor) => updateShlinkSettings(db, actor, input),
+      testShlink: (input, actor) => testShlinkSettings(db, provider, actor, input),
+      pingShlink: () => pingShlink(db, provider),
     },
     catalog: {
       getEffectiveCatalog: () => db.transaction((tx) => getEffectiveCatalog(tx)),
