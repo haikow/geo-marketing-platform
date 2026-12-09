@@ -24,6 +24,11 @@ function memoryStore(): { store: AssetStore; files: Map<string, Uint8Array> } {
       files.set(key, data);
       return `/files/assets/${key}`;
     },
+    open: async (key) => {
+      const data = files.get(key);
+      if (!data) return null;
+      return { size: data.byteLength, read: async ({ start, end }) => data.slice(start, end + 1) };
+    },
   };
   return { store, files };
 }

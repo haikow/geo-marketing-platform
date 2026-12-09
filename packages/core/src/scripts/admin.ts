@@ -32,6 +32,9 @@ const HELP = `受控后台命令（输出 JSON）：
                 [--ios-store-url 地址] [--android-store-url 地址] [--landing-url 地址]
                 [--integration-status verified|pending|not_connected] [--note 说明]
                                               没带的地址按“没有接入”保存
+  viral-source-get                        爆款库读取的数据来源目录（instaHub 的 pc 目录）
+  viral-source-set --dir 绝对路径          保存数据来源目录；页面上“从 instaHub 导入”读的就是它
+                导入本身用 pnpm viral:import [--dir 路径]：要复制媒体文件，所以在网页工程里执行
 
 bot 令牌默认范围：${DEFAULT_BOT_SCOPES.join(", ")}（不含确认发布）
 可选范围：${ALL_SCOPES.join(", ")}
@@ -209,6 +212,10 @@ async function main(): Promise<unknown> {
         note: flag(args, "note") ?? "",
       });
     }
+    case "viral-source-get":
+      return core.viral.getSource(actor);
+    case "viral-source-set":
+      return core.viral.setSource(actor, { dir: requiredFlag(args, "dir") });
     default:
       throw new CliError(`未知命令：${args.command}\n\n${HELP}`);
   }

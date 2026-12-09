@@ -97,6 +97,15 @@ export const appConfigSchema = z.object({
 });
 export type AppConfig = z.output<typeof appConfigSchema>;
 
+export const viralConfigSchema = z.object({
+  /**
+   * instaHub 的 pc 目录（里面是 out/ 和 media/），爆款库从这里读取导出的帖子与已下载的视频。
+   * 管理员也可以在“爆款库”页保存，页面保存的值优先于这里；两处都没有时不能导入。
+   */
+  INSTAHUB_DIR: z.string().trim().default(""),
+});
+export type ViralConfig = z.output<typeof viralConfigSchema>;
+
 export function databaseConfig(): DatabaseConfig {
   return parse("数据库", databaseConfigSchema);
 }
@@ -127,4 +136,8 @@ export function llmConfig(): LlmConfig {
 
 export function appConfig(): AppConfig {
   return parse("应用", appConfigSchema);
+}
+
+export function viralConfig(): ViralConfig {
+  return parse("爆款库", viralConfigSchema);
 }

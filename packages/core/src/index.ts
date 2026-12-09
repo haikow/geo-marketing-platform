@@ -6,6 +6,7 @@ export type {
   AssetView,
   ChannelAccountView,
   EffectiveCatalog,
+  StoredFile,
   UploadedAsset,
 } from "./catalog.ts";
 export type {
@@ -25,6 +26,13 @@ export {
   GENERATION_JOB_NAME,
   getCore,
 } from "./context.ts";
+export type {
+  CreatorDetailView,
+  CreatorEventView,
+  CreatorList,
+  CreatorPostView,
+  CreatorView,
+} from "./creators/service.ts";
 export type {
   GenerationJobView,
   IdeaPreview,
@@ -72,3 +80,14 @@ export type {
   ReceiptView,
 } from "./publishing/service.ts";
 export { parseInput } from "./validate.ts";
+export type {
+  ViralBreakdownView,
+  ViralCounts,
+  ViralImportResult,
+  ViralMediaLookup,
+  ViralMediaView,
+  ViralPostList,
+  ViralPostView,
+  ViralSourceView,
+} from "./viral/service.ts";
+export { VIRAL_MEDIA_URL_PREFIX, viralMediaUrl } from "./viral/service.ts";

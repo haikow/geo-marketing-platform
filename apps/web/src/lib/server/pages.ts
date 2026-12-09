@@ -3,6 +3,15 @@ import type { Actor, AssetView, ChannelAccountView, EmployeeView, QuotaView } fr
 import { getCore } from "@geo-platform/core";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import type { Jsonified } from "@/lib/api-client";
+
+/**
+ * 服务端读到的视图交给浏览器组件。交给浏览器时日期本来就会变成字符串，
+ * 这里先转一次，让调用处的类型和浏览器里拿到的值一致（Jsonified<T>），不用在组件里把 Date 强转成字符串。
+ */
+export function jsonify<T>(value: T): Jsonified<T> {
+  return JSON.parse(JSON.stringify(value)) as Jsonified<T>;
+}
 
 /**
  * 页面的身份门槛：没有有效会话就回到登录页。

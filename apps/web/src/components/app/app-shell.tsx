@@ -27,6 +27,9 @@ const NAVIGATION = [
   { href: "/", label: "内容列表", prefixes: ["/", "/contents"] },
   { href: "/tasks", label: "发布任务及回执", prefixes: ["/tasks"] },
   { href: "/geo", label: "GEO 监测优化", prefixes: ["/geo"] },
+  // 爆款库和达人库是全公司共享的参考资料，所有员工都能看。
+  { href: "/viral", label: "爆款库", prefixes: ["/viral"] },
+  { href: "/creators", label: "达人库", prefixes: ["/creators"] },
 ] as const;
 
 const API_STATUS_LABEL = {

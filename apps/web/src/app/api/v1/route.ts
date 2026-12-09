@@ -189,6 +189,76 @@ export async function GET(request: Request) {
       { method: "DELETE", path: "/api/v1/tokens/{id}", description: "撤销令牌（只能用登录会话调用）" },
       {
         method: "GET",
+        path: "/api/v1/viral/posts?scope=hot|video|all|archived&type=&q=&limit=&cursor=",
+        description:
+          "爆款库：采集工具导入的帖子、可查看的图片和视频、我的拆解，以及各范围的计数。全公司共享，人人可看；帖子只作参考，不是可以发布的授权素材",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/viral/posts/{id}",
+        description: "一条爆款帖子的详情：文案、互动数、媒体和我的拆解",
+      },
+      {
+        method: "PUT",
+        path: "/api/v1/viral/posts/{id}/breakdown",
+        description: "保存我对这条帖子的拆解（每人一份，再保存是覆盖）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/viral/posts/{id}/idea-seed",
+        description:
+          "把一条爆款帖子整理成一句创作想法，可以直接交给 generations/idea-drafts；成稿是“待确认”的 AI 稿",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/viral/posts/{id}/archive",
+        description: "归档或恢复一条帖子（需要管理范围）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/viral/source",
+        description: "爆款库读取的数据来源目录（需要管理范围）",
+      },
+      {
+        method: "PUT",
+        path: "/api/v1/viral/source",
+        description: "保存数据来源目录：instaHub 的 pc 目录的绝对路径（需要管理范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/viral/import",
+        description: "从数据来源目录导入最新数据（带 requestId；需要管理范围）。只读取已经采集好的文件",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/creators?status=&q=&owner=&limit=&cursor=",
+        description: "达人库：各状态的达人数，以及我负责的、今天该跟进的",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/creators",
+        description: "手工登记一位达人（带 requestId）；登记的人就是负责人",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/creators/{id}",
+        description:
+          "达人详情：资料、名下的爆款帖子、建联时间线（联系方式和建联经过只有负责人和管理员看得到）",
+      },
+      {
+        method: "PATCH",
+        path: "/api/v1/creators/{id}",
+        description: "修改达人资料，只传要改的项（负责人和管理员）",
+      },
+      { method: "POST", path: "/api/v1/creators/{id}/claim", description: "认领一位还没人负责的达人" },
+      {
+        method: "POST",
+        path: "/api/v1/creators/{id}/events",
+        description:
+          "登记一条建联记录（带 requestId）：邀约、回复、跟进、拒绝、备注。系统只记录员工实际做过的事，不代发消息",
+      },
+      {
+        method: "GET",
         path: "/api/v1/settings/llm",
         description:
           "模型接入的当前配置：接口地址、模型、超时、推理强度，各项来自页面配置还是环境变量（不含密钥明文；需要管理范围）",

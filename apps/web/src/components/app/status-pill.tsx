@@ -1,6 +1,8 @@
 // 状态标签：浅色圆角底加同色文字。哪些状态用哪种颜色在这里统一决定，
 // 页面上只管传状态，避免同一个状态在各处颜色不一样。
 import {
+  CREATOR_STATUS_LABELS,
+  type CreatorStatus,
   TASK_STATUS_LABELS,
   type TaskStatus,
   VERSION_STATUS_LABELS,
@@ -48,4 +50,17 @@ export function versionPill(status: VersionStatus, sourceType?: "manual" | "ai")
   const label = status === "draft" && sourceType === "manual" ? "人工草稿" : VERSION_STATUS_LABELS[status];
   const tone: PillTone = status === "confirmed" ? "success" : status === "superseded" ? "neutral" : "info";
   return <StatusPill tone={tone}>{label}</StatusPill>;
+}
+
+/** 达人建联状态的颜色：还没联系是灰，邀约和回复是蓝，合作中是绿，已拒绝是红。 */
+export function creatorPill(status: CreatorStatus) {
+  const tone: PillTone =
+    status === "collaborating"
+      ? "success"
+      : status === "declined"
+        ? "danger"
+        : status === "candidate"
+          ? "neutral"
+          : "info";
+  return <StatusPill tone={tone}>{CREATOR_STATUS_LABELS[status]}</StatusPill>;
 }

@@ -101,6 +101,11 @@ interface AiCreateDialogProps {
    * 带入不等于核对过，“已人工核对”仍要员工自己勾选。
    */
   citation: EvidenceCitation | null;
+  /**
+   * 从爆款库“参考它创作”带过来的一句创作想法：进来就直接打开弹窗并填进创作想法。
+   * 它只是题材，成稿仍是“待确认”的 AI 稿，要由员工确认后才会发布。
+   */
+  seed: { text: string; note: string } | null;
 }
 
 export function AiCreateDialog({
@@ -110,20 +115,23 @@ export function AiCreateDialog({
   pollLimitMs,
   todayJobs,
   citation,
+  seed,
 }: AiCreateDialogProps) {
   const router = useRouter();
   const requestKey = useRequestKey();
   const catalogKeywords = catalog?.keywords.map((item) => item.text) ?? [];
+  /** 是带着东西进来的（监测页的证据，或爆款库的参考）。 */
+  const carried = citation !== null || seed !== null;
   /**
-   * 没带证据进来时，弹窗一挂载是关着的；带着证据进来就直接打开。
+   * 没带东西进来时，弹窗一挂载是关着的；带着证据或参考进来就直接打开。
    */
-  const [open, setOpen] = useState(citation !== null);
+  const [open, setOpen] = useState(carried);
   /**
    * 弹窗是因为什么打开的，决定生成进度能不能接管它（见 followsJobs）、看完任务的结果回不回表单（见 cancelGoesTo）。
-   * 从监测页带着证据进来的那次以证据表单为主，当天遗留的任务不来抢；员工手动点开的才跟着任务走。
+   * 带着证据（或爆款参考）进来的那次以带入的表单为主，当天遗留的任务不来抢；员工手动点开的才跟着任务走。
    * 从这个弹窗发起了新请求，它就转成后一种（见 startFollowing）。
    */
-  const [openedBy, setOpenedBy] = useState<OpenedBy>(citation ? "citation" : "manual");
+  const [openedBy, setOpenedBy] = useState<OpenedBy>(carried ? "citation" : "manual");
   const [stage, setStage] = useState<AiCreateStage>("form");
   /**
    * “生成失败”里显示的是哪一笔，进入这一步时记下。当天可能有好几笔任务先后失败，
@@ -138,7 +146,9 @@ export function AiCreateDialog({
   const [keywords, setKeywords] = useState(() =>
     [...catalogKeywords, ...(topicJob?.extraKeywords ?? [])].join(", "),
   );
-  const [idea, setIdea] = useState("");
+  const [idea, setIdea] = useState(seed?.text ?? "");
+  /** 创作想法是从爆款库带进来时的提醒；员工改写或清空后不再显示 */
+  const [seedNote, setSeedNote] = useState(seed?.note ?? null);
   const [evidenceKind, setEvidenceKind] = useState(citation?.scope ?? NO_EVIDENCE);
   const [evidenceUrl, setEvidenceUrl] = useState(citation?.url ?? "");
   const [evidenceSummary, setEvidenceSummary] = useState(citation?.summary ?? "");
@@ -276,12 +286,13 @@ export function AiCreateDialog({
 
   // 地址栏里的引用参数用掉就去掉，刷新页面不会再弹一次。
   useEffect(() => {
-    if (citation) router.replace("/", { scroll: false });
-  }, [citation, router]);
+    if (carried) router.replace("/", { scroll: false });
+  }, [carried, router]);
 
   function resetFields() {
     setKeywords(catalogKeywords.join(", "));
     setIdea("");
+    setSeedNote(null);
     setEvidenceKind(NO_EVIDENCE);
     setEvidenceUrl("");
     setEvidenceSummary("");
@@ -550,6 +561,7 @@ export function AiCreateDialog({
               onChange={(event) => setIdea(event.target.value)}
             />
           </Field>
+          {seedNote ? <p className="text-[#516582]">{seedNote}</p> : null}
 
           <Field label="可选证据类型" htmlFor="ai-evidence-kind">
             <Select

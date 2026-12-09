@@ -74,6 +74,8 @@ describe("登录与会话（PRD 2.1）", () => {
       "generation:request",
       "geo:read",
       "geo:write",
+      "viral:read",
+      "viral:write",
       "publish:confirm",
     ]);
     expect(bobActor?.scopes).toEqual([
@@ -82,6 +84,8 @@ describe("登录与会话（PRD 2.1）", () => {
       "generation:request",
       "geo:read",
       "geo:write",
+      "viral:read",
+      "viral:write",
     ]);
     expect(adminActor?.scopes).toEqual([
       "content:read",
@@ -89,6 +93,8 @@ describe("登录与会话（PRD 2.1）", () => {
       "generation:request",
       "geo:read",
       "geo:write",
+      "viral:read",
+      "viral:write",
       "admin",
     ]);
 

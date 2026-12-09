@@ -22,6 +22,8 @@ import { getGenerationContext, requirePageActor } from "@/lib/server/pages";
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** 监测页“在新选题中引用”带过来的证据：页签加记录编号 */
 const CITE_PATTERN = /^(seo|geo):([0-9a-f-]{36})$/i;
+/** 爆款库“参考它创作”带过来的帖子编号 */
+const VIRAL_PATTERN = /^[0-9a-f-]{36}$/i;
 
 interface Filters {
   tab?: ContentTab;
@@ -68,27 +70,31 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
 
   const core = getCore();
   const cite = typeof params.cite === "string" ? CITE_PATTERN.exec(params.cite) : null;
-  const [{ items, counters, nextCursor }, catalog, generation, todayJobs, citation] = await Promise.all([
-    core.content.listContents(actor, {
-      tab: filters.tab,
-      q: filters.q,
-      from: filters.from,
-      to: filters.to,
-      cursor: filters.cursor,
-      limit: 20,
-    }),
-    // 页面的说明文字里带上品牌和市场；没配置产品资料时只是少这几个字。
-    core.catalog.getEffectiveCatalog().catch(() => null),
-    getGenerationContext(actor),
-    // 当天还没处理完的生成任务：读不到就当没有，不影响列表本身。
-    core.generation.todayJobs(actor).catch(() => []),
-    // 被引用的证据读不到（不是自己的、已不存在）就当没带，列表照常打开。
-    cite
-      ? core.geo
-          .getCitation(actor, { scope: cite[1] === "seo" ? "seo" : "geo", id: cite[2] ?? "" })
-          .catch(() => null)
-      : null,
-  ]);
+  const viralId = typeof params.viral === "string" && VIRAL_PATTERN.test(params.viral) ? params.viral : null;
+  const [{ items, counters, nextCursor }, catalog, generation, todayJobs, citation, viralSeed] =
+    await Promise.all([
+      core.content.listContents(actor, {
+        tab: filters.tab,
+        q: filters.q,
+        from: filters.from,
+        to: filters.to,
+        cursor: filters.cursor,
+        limit: 20,
+      }),
+      // 页面的说明文字里带上品牌和市场；没配置产品资料时只是少这几个字。
+      core.catalog.getEffectiveCatalog().catch(() => null),
+      getGenerationContext(actor),
+      // 当天还没处理完的生成任务：读不到就当没有，不影响列表本身。
+      core.generation.todayJobs(actor).catch(() => []),
+      // 被引用的证据读不到（不是自己的、已不存在）就当没带，列表照常打开。
+      cite
+        ? core.geo
+            .getCitation(actor, { scope: cite[1] === "seo" ? "seo" : "geo", id: cite[2] ?? "" })
+            .catch(() => null)
+        : null,
+      // 爆款库的帖子读不到（已不存在）就当没带，列表照常打开。
+      viralId ? core.viral.getIdeaSeed(actor, viralId).catch(() => null) : null,
+    ]);
   // 按“待发布 / 已发布 / 发布异常”筛选时，一行代表的是命中该卡的那条任务；其余看当前版本的进度。
   const showTask =
     filters.tab === "pending_publish" || filters.tab === "published" || filters.tab === "abnormal";
@@ -114,6 +120,15 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
           pollLimitMs={generation.pollLimitMs}
           todayJobs={todayJobs}
           citation={citation}
+          // 爆款帖子只作题材：提醒员工写自己的原创内容，成稿照常要由人确认。
+          seed={
+            viralSeed
+              ? {
+                  text: viralSeed.text,
+                  note: "创作想法带入的是爆款库一条帖子的参考。它只是题材：请写成我们自己的原创内容，不要照搬原文；成稿要由你确认后才会发布。",
+                }
+              : null
+          }
         />
       </PageHeader>
 

@@ -8,3 +8,4 @@ export * from "./metrics.ts";
 export * from "./publish.ts";
 export * from "./scopes.ts";
 export * from "./time.ts";
+export * from "./viral.ts";

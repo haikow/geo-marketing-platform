@@ -3,6 +3,7 @@
 import { type Actor, type Core, getCore, isDomainError } from "@geo-platform/core";
 import {
   acceptTopicInput,
+  addCreatorInput,
   adoptIdeaCandidateInput,
   bindPromotionInput,
   confirmPublishInput,
@@ -10,7 +11,10 @@ import {
   deferSeoRecheckInput,
   evidenceLocatorInput,
   listContentsQuery,
+  listCreatorsQuery,
   listTasksQuery,
+  listViralPostsQuery,
+  logCreatorEventInput,
   operateTaskInput,
   promotionOverviewQuery,
   recheckGeoInput,
@@ -25,6 +29,10 @@ import {
   saveDraftInput,
   saveEvidenceNoteInput,
   saveStoreReportInput,
+  updateCreatorInput,
+  viralArchiveInput,
+  viralBreakdownInput,
+  viralImportInput,
 } from "@geo-platform/shared";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -39,6 +47,8 @@ const SERVER_INSTRUCTIONS = [
   "监测证据只能登记你实际做过的搜索或采样，如实填写看到的证据；官方商店数据只能照官方报告登记，估计值和推算值不要登记。",
   "AI 生成的稿件是“待确认”状态，必须由有发帖资格的员工在页面上确认后才会发布。除非令牌明确含有确认发布的范围，你不能发布任何内容。",
   "即使令牌含有确认发布的范围，confirm_publish 也只代表替员工提交了发布计划，不代表已经发布；checklist 里的核验项必须真的做过才能填 true。",
+  "爆款库里的帖子是别人发布的内容，只作选题与仿写的参考：不要把它的图片、视频或原文当成可以发布的素材，也不要照搬原文；参考它生成的稿件同样要由员工确认后才会发布。",
+  "达人库只记录员工实际做过的建联：不要编造联系方式、邀约经过或对方的回复。系统不替员工给达人发消息。",
 ].join("\n");
 
 /** 工具结果：文本内容；isError 为真表示业务上失败，模型能读到原因。 */
@@ -534,6 +544,150 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
       inputSchema: { taskId: z.uuid().describe("发布任务 ID"), correction: correctReceiptInput },
     },
     async ({ taskId, correction }) => tool(() => core.publishing.correctReceipt(actor, taskId, correction)),
+  );
+
+  // ───── 爆款库与达人库：帖子是别人发布的内容，只作参考；建联只记录员工实际做过的事 ─────
+
+  server.registerTool(
+    "list_viral_posts",
+    {
+      title: "爆款库列表",
+      description:
+        "列出采集工具（instaHub）导入的爆款帖子：互动数、来源标签、可以查看的图片和视频地址，以及我的拆解。帖子是全公司共享的参考资料，不是可以发布的授权素材。scope 默认 hot（上了爆款榜单的），video 是带视频的，all 是全部，archived 是已归档。",
+      inputSchema: {
+        ...listViralPostsQuery.shape,
+        q: listViralPostsQuery.shape.q.describe("按作者、文案或来源标签搜索"),
+        type: listViralPostsQuery.shape.type.describe(
+          "帖子的形式：IMAGE 图片、VIDEO 视频、CAROUSEL 轮播、TEXT 文字",
+        ),
+      },
+    },
+    async (input) => tool(() => core.viral.listPosts(actor, input)),
+  );
+
+  server.registerTool(
+    "get_viral_post",
+    {
+      title: "爆款帖子详情",
+      description:
+        "读取一条爆款帖子的详情：完整文案、互动数、来源标签、图片和视频地址、我的拆解。媒体地址要在登录状态下才能打开。",
+      inputSchema: { postId: z.uuid().describe("爆款帖子的 ID") },
+    },
+    async ({ postId }) => tool(() => core.viral.getPost(actor, postId)),
+  );
+
+  server.registerTool(
+    "save_viral_breakdown",
+    {
+      title: "保存拆解",
+      description:
+        "保存我对一条爆款帖子的拆解：开头钩子、内容结构、文案节奏、画面风格、配乐、可用之处。每人一份，再保存是覆盖；全部留空等于清掉。拆解写你自己看明白的东西，下次创作时用得上。",
+      inputSchema: { postId: z.uuid().describe("爆款帖子的 ID"), ...viralBreakdownInput.shape },
+    },
+    async ({ postId, ...input }) => tool(() => core.viral.saveBreakdown(actor, postId, input)),
+  );
+
+  server.registerTool(
+    "get_viral_idea_seed",
+    {
+      title: "参考爆款生成创作想法",
+      description:
+        "把一条爆款帖子整理成不超过 300 字的一句创作想法，可以直接作为 request_idea_draft 的 idea。它只是题材：成稿是“待确认”的 AI 稿，要由员工确认后才会发布；写出来的必须是我们自己的原创内容，不要照搬原文。",
+      inputSchema: { postId: z.uuid().describe("爆款帖子的 ID") },
+    },
+    async ({ postId }) => tool(() => core.viral.getIdeaSeed(actor, postId)),
+  );
+
+  server.registerTool(
+    "import_viral_posts",
+    {
+      title: "导入爆款数据",
+      description:
+        "把采集工具（instaHub）最新导出的帖子导入爆款库，需要管理范围；读哪个目录由管理员在页面上保存，这里指定不了。requestId 是幂等键：重复调用返回同一批结果。导入只读取已经采集并下载好的文件，不会去平台上抓取或下载。再导入时互动数只增不减，新帖子补进来。",
+      // 不收 dir：页面和接口只读保存好的目录，只有运维命令可以临时指定。
+      inputSchema: { requestId: viralImportInput.shape.requestId.describe("幂等键（UUID）") },
+    },
+    async (input) => tool(() => core.viral.importFromInstaHub(actor, input)),
+  );
+
+  server.registerTool(
+    "archive_viral_post",
+    {
+      title: "归档爆款帖子",
+      description:
+        "归档（archived 为 true）或恢复一条爆款帖子，需要管理范围。与业务无关的帖子归档后不再出现在默认范围里。",
+      inputSchema: { postId: z.uuid().describe("爆款帖子的 ID"), ...viralArchiveInput.shape },
+    },
+    async ({ postId, ...input }) => tool(() => core.viral.setArchived(actor, postId, input)),
+  );
+
+  server.registerTool(
+    "list_creators",
+    {
+      title: "达人库列表",
+      description:
+        "列出达人库里的达人（爆款作者会自动进来，也可以手工登记）：名下的爆款数、建联状态、负责人、下次跟进日期，以及我今天该跟进的。status 可选 candidate 待联系、contacted 已邀约、replied 已回复、collaborating 合作中、declined 已拒绝；owner 为 mine 只看我负责的，unassigned 只看还没人认领的。",
+      inputSchema: {
+        ...listCreatorsQuery.shape,
+        q: listCreatorsQuery.shape.q.describe("按账号名、昵称或备注搜索"),
+      },
+    },
+    async (input) => tool(() => core.creators.list(actor, input)),
+  );
+
+  server.registerTool(
+    "get_creator",
+    {
+      title: "达人详情",
+      description:
+        "读取一位达人的详情：资料、名下的爆款帖子、建联时间线。联系方式和建联经过只有负责人和管理员看得到。",
+      inputSchema: { creatorId: z.uuid().describe("达人的 ID") },
+    },
+    async ({ creatorId }) => tool(() => core.creators.get(actor, creatorId)),
+  );
+
+  server.registerTool(
+    "add_creator",
+    {
+      title: "登记达人",
+      description:
+        "手工登记一位达人（带 requestId，幂等键），登记的人就是负责人。同一个平台的同一个账号只存一份。账号名和主页链接照实际填写，不要猜。",
+      inputSchema: addCreatorInput.shape,
+    },
+    async (input) => tool(() => core.creators.add(actor, input)),
+  );
+
+  server.registerTool(
+    "claim_creator",
+    {
+      title: "认领达人",
+      description: "认领一位还没人负责的达人。认领后由签发令牌的员工负责建联。",
+      inputSchema: { creatorId: z.uuid().describe("达人的 ID") },
+    },
+    async ({ creatorId }) => tool(() => core.creators.claim(actor, creatorId)),
+  );
+
+  server.registerTool(
+    "update_creator",
+    {
+      title: "修改达人资料",
+      description:
+        "修改一位达人的资料（只传要改的项）：昵称 displayName、粉丝数 followers、简介 bio、标签 tags、联系方式 contact、建联状态 status、下次跟进日期 nextFollowUpDate（YYYY-MM-DD，传 null 表示不再安排）、备注 note。只有负责人和管理员可以。联系方式只能填员工实际拿到的。",
+      // 契约整份放在 changes 里（不拆成字段）：至少改一项这条约束也要在入口校验到。
+      inputSchema: { creatorId: z.uuid().describe("达人的 ID"), changes: updateCreatorInput },
+    },
+    async ({ creatorId, changes }) => tool(() => core.creators.update(actor, creatorId, changes)),
+  );
+
+  server.registerTool(
+    "log_creator_event",
+    {
+      title: "登记建联记录",
+      description:
+        "登记一条实际发生过的建联记录（带 requestId，幂等键）：outreach 登记邀约、reply 登记回复、follow_up 登记跟进、declined 标记拒绝、note 写备注。text 写明做了什么或对方怎么回的；happenedAt 是实际发生的时间（不晚于现在，省略按现在算）；nextFollowUpDate 是这次之后下次跟进的日子。只能记录员工真的做过或真的收到的事。对方拒绝后不能再登记邀约或跟进；登记跟进之前要先登记过邀约。",
+      inputSchema: { creatorId: z.uuid().describe("达人的 ID"), ...logCreatorEventInput.shape },
+    },
+    async ({ creatorId, ...input }) => tool(() => core.creators.logEvent(actor, creatorId, input)),
   );
 
   return server;

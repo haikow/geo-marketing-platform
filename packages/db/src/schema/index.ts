@@ -5,6 +5,7 @@ import * as geoSchema from "./geo.ts";
 import * as opsSchema from "./ops.ts";
 import * as promotionSchema from "./promotion.ts";
 import * as publishingSchema from "./publishing.ts";
+import * as viralSchema from "./viral.ts";
 
 export const schema = {
   ...authSchema,
@@ -14,6 +15,7 @@ export const schema = {
   ...opsSchema,
   ...promotionSchema,
   ...publishingSchema,
+  ...viralSchema,
 };
 
 /**
@@ -34,3 +36,4 @@ export * from "./geo.ts";
 export * from "./ops.ts";
 export * from "./promotion.ts";
 export * from "./publishing.ts";
+export * from "./viral.ts";

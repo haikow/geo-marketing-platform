@@ -21,7 +21,8 @@
     "db:migrate": "pnpm --filter @geo-platform/db migrate",
     "db:seed": "pnpm --filter @geo-platform/core seed",
     "db:studio": "pnpm --filter @geo-platform/db studio",
-    "admin": "pnpm --filter @geo-platform/core --silent admin"
+    "admin": "pnpm --filter @geo-platform/core --silent admin",
+    "viral:import": "pnpm --filter @geo-platform/web --silent viral:import"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

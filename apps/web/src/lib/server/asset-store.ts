@@ -1,9 +1,9 @@
 // 上传文件的存放：写在本机目录（ASSET_DIR），由 /files/assets/[...key] 按归属核对后读出来。
 // core 只认 AssetStore 这个小接口，以后换成对象存储只需要改这一个文件。
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { type AssetStore, attachAssetStore } from "@geo-platform/core";
+import { type AssetStore, attachAssetStore, type StoredFile } from "@geo-platform/core";
 
 /** 上传文件的访问地址前缀，与 app/files/assets/[...key] 路由对应。 */
 export const ASSET_URL_PREFIX = "/files/assets/";
@@ -41,6 +41,33 @@ export class LocalAssetStore implements AssetStore {
       if (error instanceof Error && error.message === "文件路径不在素材目录内") return null;
       throw error;
     }
+  }
+
+  /** 打开一个文件。读其中一段时只读那一段，不把整个文件读进内存（视频拖进度条就是这么读的）。 */
+  async open(key: string): Promise<StoredFile | null> {
+    let target: string;
+    try {
+      target = this.resolve(key);
+    } catch (error) {
+      if (error instanceof Error && error.message === "文件路径不在素材目录内") return null;
+      throw error;
+    }
+    const info = await stat(target).catch(() => null);
+    if (!info?.isFile()) return null;
+    return {
+      size: info.size,
+      read: async ({ start, end }) => {
+        if (start === 0 && end >= info.size - 1) return readFile(target);
+        const handle = await open(target, "r");
+        try {
+          const buffer = Buffer.alloc(end - start + 1);
+          const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, start);
+          return buffer.subarray(0, bytesRead);
+        } finally {
+          await handle.close();
+        }
+      },
+    };
   }
 }
 

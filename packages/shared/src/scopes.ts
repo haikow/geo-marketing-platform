@@ -9,6 +9,8 @@ export const SCOPES = [
   "publish:confirm",
   "geo:read",
   "geo:write",
+  "viral:read",
+  "viral:write",
   "admin",
 ] as const;
 export type Scope = (typeof SCOPES)[number];
@@ -20,6 +22,8 @@ export const SCOPE_LABELS: Record<Scope, string> = {
   "publish:confirm": "确认发布计划",
   "geo:read": "查看监测证据",
   "geo:write": "登记监测证据",
+  "viral:read": "查看爆款库与达人库",
+  "viral:write": "登记拆解与达人建联",
   admin: "受控后台管理",
 };
 

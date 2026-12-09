@@ -176,6 +176,16 @@ export async function listAssets(tx: Tx, ownerId: string | null): Promise<AssetV
 export interface AssetStore {
   /** 存入一个文件，返回浏览器可以直接访问的相对地址 */
   put(key: string, data: Uint8Array, mimeType: string): Promise<string>;
+  /** 打开一个文件；文件不存在或路径不合法返回 null。 */
+  open(key: string): Promise<StoredFile | null>;
+}
+
+/** 打开的文件：按字节区间读。视频拖动进度条时只读需要的那一段，不把整个文件读进内存。 */
+export interface StoredFile {
+  /** 文件总大小（字节） */
+  size: number;
+  /** 读出一段字节，含首尾 */
+  read(range: { start: number; end: number }): Promise<Uint8Array>;
 }
 
 export interface UploadedAsset extends AssetView {

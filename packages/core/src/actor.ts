@@ -19,7 +19,17 @@ export function sessionActor(
   user: { id: string; role?: string | null; postingEligible?: boolean | null },
   via: ActorVia = "web",
 ): Actor {
-  const scopes: Scope[] = ["content:read", "content:write", "generation:request", "geo:read", "geo:write"];
+  // 员工都能登记自己的监测证据（PRD 4.4“本人业务记录读取、编辑及确认”），也都能用爆款库：
+  // 拆解和达人建联同样是各记各的；导入爆款数据是受控操作，另需管理范围。
+  const scopes: Scope[] = [
+    "content:read",
+    "content:write",
+    "generation:request",
+    "geo:read",
+    "geo:write",
+    "viral:read",
+    "viral:write",
+  ];
   if (user.postingEligible === true) scopes.push("publish:confirm");
   if (user.role === "admin") scopes.push("admin");
   return { userId: user.id, via, scopes };
@@ -42,6 +52,19 @@ export function requireScope(actor: Actor, scope: Scope): void {
   if (!actor.scopes.includes(scope)) {
     throw new DomainError("FORBIDDEN", `当前身份没有“${SCOPE_LABELS[scope]}”的权限`);
   }
+}
+
+/**
+ * 受控操作：系统脚本直接放行，其余身份必须有 admin 范围。
+ * bot 令牌默认不含 admin，所以 AI 客户端不能自行做这些操作。
+ */
+export function requireAdmin(actor: Actor): void {
+  if (actor.userId !== "system") requireScope(actor, "admin");
+}
+
+/** 是不是可以管理这条记录的身份：本人、管理员，或系统脚本。 */
+export function canManageAs(actor: Actor, ownerId: string | null | undefined): boolean {
+  return actor.userId === "system" || actor.scopes.includes("admin") || ownerId === actor.userId;
 }
 
 /**

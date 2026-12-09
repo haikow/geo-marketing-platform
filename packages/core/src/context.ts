@@ -4,7 +4,7 @@ import type { ActorVia } from "@geo-platform/db";
 import { type Db, getDb } from "@geo-platform/db";
 import type { LlmGateway } from "@geo-platform/llm";
 import { DomainError } from "@geo-platform/shared";
-import { type Actor, requireScope, systemActor } from "./actor.ts";
+import { type Actor, requireAdmin, requireScope, systemActor } from "./actor.ts";
 import {
   type AssetStore,
   type AssetView,
@@ -26,6 +26,18 @@ import {
   listContents,
   saveDraft,
 } from "./content/service.ts";
+import {
+  addCreator,
+  type CreatorDetailView,
+  type CreatorEventView,
+  type CreatorList,
+  type CreatorView,
+  claimCreator,
+  getCreator,
+  listCreators,
+  logCreatorEvent,
+  updateCreator,
+} from "./creators/service.ts";
 import {
   acceptTopic,
   adoptIdeaCandidate,
@@ -100,13 +112,30 @@ import {
 import { confirmPublish, rescheduleTask } from "./publishing/confirm.ts";
 import { correctReceipt, getPublishTask, listPublishTasks, operateTask } from "./publishing/service.ts";
 import { applyTaskEvent, pauseUnpublishedTasksForOwner } from "./tasks.ts";
+import {
+  findReadableViralMedia,
+  getViralIdeaSeed,
+  getViralPost,
+  getViralSource,
+  importFromInstaHub,
+  lastViralImport,
+  listViralPosts,
+  saveViralBreakdown,
+  setViralArchived,
+  setViralSource,
+  type ViralImportResult,
+  type ViralMediaLookup,
+  type ViralPostList,
+  type ViralPostView,
+  type ViralSourceView,
+} from "./viral/service.ts";
 
 /**
- * 受控操作的身份门槛：系统脚本直接放行；其余身份必须持有 admin 范围。
- * bot 令牌默认不含 admin，所以 AI 客户端不能自行开通或停用账号。
+ * 受控操作的身份门槛：规则在 actor.ts 的 requireAdmin 里，这里保留“原样返回操作者”的写法，
+ * 调用处可以直接把它传给后面的函数。
  */
 function adminOnly(actor: Actor): Actor {
-  if (actor.userId !== "system") requireScope(actor, "admin");
+  requireAdmin(actor);
   return actor;
 }
 
@@ -262,6 +291,39 @@ export interface Core {
   tasks: {
     applyTaskEvent: typeof applyTaskEvent;
   };
+  viral: {
+    /** 数据来源目录（instaHub 的 pc 目录）：页面保存的值优先于环境变量。读取和修改要求管理范围。 */
+    getSource(actor: Actor): Promise<ViralSourceView>;
+    setSource(actor: Actor, raw: unknown): Promise<ViralSourceView>;
+    /** 从 instaHub 导入最新数据（幂等）。受控操作；只有运维命令可以在请求里带 dir。 */
+    importFromInstaHub(actor: Actor, raw: unknown): Promise<ViralImportResult>;
+    /** 上一次导入的结果；还没导入过为 null */
+    lastImport(): Promise<ViralImportResult | null>;
+    /** 爆款库列表与计数（全公司共享，人人可看） */
+    listPosts(actor: Actor, raw: unknown): Promise<ViralPostList>;
+    getPost(actor: Actor, postId: string): Promise<ViralPostView>;
+    /** 保存我对这条帖子的拆解；每人一份，互相看不到 */
+    saveBreakdown(actor: Actor, postId: string, raw: unknown): Promise<ViralPostView>;
+    /** 归档 / 恢复（受控操作） */
+    setArchived(actor: Actor, postId: string, raw: unknown): Promise<ViralPostView>;
+    /** “参考它创作”：带进创作入口的一句话；成稿仍是待确认的 AI 稿 */
+    getIdeaSeed(actor: Actor, postId: string): Promise<{ postId: string; text: string }>;
+    /** 读取爆款帖子的媒体文件前核对权限，返回存储里的键和格式。无权时抛错，查不到返回 null。 */
+    findReadableMedia(actor: Actor, storageKey: string): Promise<ViralMediaLookup | null>;
+  };
+  creators: {
+    /** 达人库列表、各状态计数，以及我今天该跟进的 */
+    list(actor: Actor, raw: unknown): Promise<CreatorList>;
+    get(actor: Actor, creatorId: string): Promise<CreatorDetailView>;
+    /** 手工登记一位达人（幂等）；登记的人就是负责人 */
+    add(actor: Actor, raw: unknown): Promise<CreatorView>;
+    /** 修改达人资料：只有负责人和管理员能改 */
+    update(actor: Actor, creatorId: string, raw: unknown): Promise<CreatorView>;
+    /** 认领还没人负责的达人 */
+    claim(actor: Actor, creatorId: string): Promise<CreatorView>;
+    /** 登记一条建联记录（幂等）：邀约、回复、跟进、拒绝或备注 */
+    logEvent(actor: Actor, creatorId: string, raw: unknown): Promise<CreatorEventView>;
+  };
 }
 
 function createCore(overrides: Partial<CoreDeps> = {}): Core {
@@ -390,6 +452,26 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
     },
     tasks: {
       applyTaskEvent,
+    },
+    viral: {
+      getSource: (actor) => getViralSource(db, actor),
+      setSource: (actor, raw) => setViralSource(db, actor, raw),
+      importFromInstaHub: (actor, raw) => importFromInstaHub(db, deps.assetStore, actor, raw),
+      lastImport: () => lastViralImport(db),
+      listPosts: (actor, raw) => listViralPosts(db, actor, raw),
+      getPost: (actor, postId) => getViralPost(db, actor, postId),
+      saveBreakdown: (actor, postId, raw) => saveViralBreakdown(db, actor, postId, raw),
+      setArchived: (actor, postId, raw) => setViralArchived(db, actor, postId, raw),
+      getIdeaSeed: (actor, postId) => getViralIdeaSeed(db, actor, postId),
+      findReadableMedia: (actor, storageKey) => findReadableViralMedia(db, actor, storageKey),
+    },
+    creators: {
+      list: (actor, raw) => listCreators(db, actor, raw),
+      get: (actor, creatorId) => getCreator(db, actor, creatorId),
+      add: (actor, raw) => addCreator(db, actor, raw),
+      update: (actor, creatorId, raw) => updateCreator(db, actor, creatorId, raw),
+      claim: (actor, creatorId) => claimCreator(db, actor, creatorId),
+      logEvent: (actor, creatorId, raw) => logCreatorEvent(db, actor, creatorId, raw),
     },
   };
 }

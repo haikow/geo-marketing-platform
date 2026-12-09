@@ -12,6 +12,8 @@ const REQUEST = "6f1c2c1e-3f3a-4a8c-9a61-0d2f5f6b7c01";
 const BASELINE = "5a08b207-c80f-40ef-a2dd-bcda741df8e9";
 const CONTENT = "a99e3c37-2ee6-4d45-a2a4-a00456c32a8e";
 const TASK = "d3804b73-38f0-44e8-a2dc-29898f65b6aa";
+const POST = "7b0f4c2a-9d3e-4f6a-8b21-3c5d7e9f1a02";
+const CREATOR = "0e7a1c44-2b9d-4e5f-9a30-6c8d2f4b7e15";
 
 const actor: Actor = {
   userId: "3c5f0e6a-2a1e-4a0b-9a8f-1f0de4b2c777",
@@ -85,6 +87,14 @@ const storeReport = {
   evidenceUrl: "https://appstoreconnect.apple.com/export/1",
   note: "",
 };
+const breakdown = { postId: POST, hook: "前三秒先亮成品", note: "可以借用“下单倒计时”的说法" };
+const creatorEvent = {
+  creatorId: CREATOR,
+  requestId: REQUEST,
+  kind: "outreach",
+  text: "在主页的邮箱发了合作邀约",
+  nextFollowUpDate: "2026-12-10",
+};
 
 /** 去掉一个字段，用来检查“必填项缺失”在入口就被拦下。 */
 function withoutKey(value: object, key: string): Record<string, unknown> {
@@ -112,6 +122,18 @@ function fakeCore() {
     listClicks: vi.fn(),
     listCampaignClicks: vi.fn(),
     getOverview: vi.fn(),
+    importFromInstaHub: vi.fn(),
+    listPosts: vi.fn(),
+    getPost: vi.fn(),
+    saveBreakdown: vi.fn(),
+    setArchived: vi.fn(),
+    getIdeaSeed: vi.fn(),
+    listCreators: vi.fn(),
+    getCreator: vi.fn(),
+    addCreator: vi.fn(),
+    updateCreator: vi.fn(),
+    claimCreator: vi.fn(),
+    logCreatorEvent: vi.fn(),
   };
   const core = {
     generation: { todayJobs: mocks.todayJobs },
@@ -136,6 +158,22 @@ function fakeCore() {
       listClicks: mocks.listClicks,
       listCampaignClicks: mocks.listCampaignClicks,
       getOverview: mocks.getOverview,
+    },
+    viral: {
+      importFromInstaHub: mocks.importFromInstaHub,
+      listPosts: mocks.listPosts,
+      getPost: mocks.getPost,
+      saveBreakdown: mocks.saveBreakdown,
+      setArchived: mocks.setArchived,
+      getIdeaSeed: mocks.getIdeaSeed,
+    },
+    creators: {
+      list: mocks.listCreators,
+      get: mocks.getCreator,
+      add: mocks.addCreator,
+      update: mocks.updateCreator,
+      claim: mocks.claimCreator,
+      logEvent: mocks.logCreatorEvent,
     },
   } as unknown as Core;
   return { core, mocks };
@@ -216,6 +254,18 @@ describe("MCP 工具清单", () => {
         "list_promotion_clicks",
         "list_campaign_clicks",
         "get_promotion_overview",
+        "list_viral_posts",
+        "get_viral_post",
+        "save_viral_breakdown",
+        "archive_viral_post",
+        "get_viral_idea_seed",
+        "import_viral_posts",
+        "list_creators",
+        "get_creator",
+        "add_creator",
+        "update_creator",
+        "claim_creator",
+        "log_creator_event",
       ]) {
         expect(names, name).toContain(name);
       }
@@ -271,6 +321,12 @@ describe("MCP 工具清单", () => {
       expect(requiredOf("save_store_report")).toEqual(new Set(["requestId", "taskId", "platform"]));
       expect(requiredOf("list_today_generation_jobs")).toEqual(new Set());
       expect(requiredOf("get_promotion_overview")).toEqual(new Set());
+      // 导入只收 requestId：读哪个目录由管理员在页面上保存，不让 AI 客户端指定路径
+      expect(requiredOf("import_viral_posts")).toEqual(new Set(["requestId"]));
+      expect(requiredOf("log_creator_event")).toEqual(new Set(["creatorId", "requestId", "kind", "text"]));
+      // 修改资料整份契约嵌在 changes 里：字段之间的约束（至少改一项）才能在入口校验到
+      expect(requiredOf("update_creator")).toEqual(new Set(["creatorId", "changes"]));
+      expect(requiredOf("add_creator")).toEqual(new Set(["requestId", "platform", "username"]));
     } finally {
       await session.close();
     }
@@ -371,6 +427,94 @@ describe("MCP 工具把入参交给 core", () => {
       args: { day: "2026-12-07" },
       expectedArgs: [actor, { day: "2026-12-07" }],
     },
+    {
+      tool: "list_viral_posts",
+      mock: "listPosts",
+      args: { scope: "video", q: "街拍" },
+      expectedArgs: [actor, { scope: "video", q: "街拍", limit: 24, cursor: 0 }],
+    },
+    { tool: "get_viral_post", mock: "getPost", args: { postId: POST }, expectedArgs: [actor, POST] },
+    {
+      tool: "save_viral_breakdown",
+      mock: "saveBreakdown",
+      args: breakdown,
+      // 没填的项按契约补成空字符串
+      expectedArgs: [
+        actor,
+        POST,
+        {
+          hook: "前三秒先亮成品",
+          structure: "",
+          rhythm: "",
+          visual: "",
+          bgm: "",
+          note: "可以借用“下单倒计时”的说法",
+        },
+      ],
+    },
+    {
+      tool: "archive_viral_post",
+      mock: "setArchived",
+      args: { postId: POST, archived: true },
+      expectedArgs: [actor, POST, { archived: true }],
+    },
+    { tool: "get_viral_idea_seed", mock: "getIdeaSeed", args: { postId: POST }, expectedArgs: [actor, POST] },
+    {
+      tool: "import_viral_posts",
+      mock: "importFromInstaHub",
+      args: { requestId: REQUEST },
+      expectedArgs: [actor, { requestId: REQUEST }],
+    },
+    {
+      tool: "list_creators",
+      mock: "listCreators",
+      args: { status: "candidate", owner: "unassigned" },
+      expectedArgs: [actor, { status: "candidate", owner: "unassigned", limit: 20, cursor: 0 }],
+    },
+    { tool: "get_creator", mock: "getCreator", args: { creatorId: CREATOR }, expectedArgs: [actor, CREATOR] },
+    {
+      tool: "add_creator",
+      mock: "addCreator",
+      args: { requestId: REQUEST, platform: "tiktok", username: "someone" },
+      expectedArgs: [
+        actor,
+        {
+          requestId: REQUEST,
+          platform: "tiktok",
+          username: "someone",
+          displayName: "",
+          profileUrl: null,
+          note: "",
+        },
+      ],
+    },
+    {
+      tool: "claim_creator",
+      mock: "claimCreator",
+      args: { creatorId: CREATOR },
+      expectedArgs: [actor, CREATOR],
+    },
+    {
+      tool: "update_creator",
+      mock: "updateCreator",
+      args: { creatorId: CREATOR, changes: { followers: 12000 } },
+      expectedArgs: [actor, CREATOR, { followers: 12000 }],
+    },
+    {
+      tool: "log_creator_event",
+      mock: "logCreatorEvent",
+      args: creatorEvent,
+      expectedArgs: [
+        actor,
+        CREATOR,
+        {
+          requestId: REQUEST,
+          kind: "outreach",
+          text: "在主页的邮箱发了合作邀约",
+          nextFollowUpDate: "2026-12-10",
+        },
+      ],
+    },
   ];
 
   it.each(cases)("$tool：只调用对应的 core 方法，入参和结果都原样", async ({ tool, args, expectedArgs }) => {
@@ -458,6 +602,65 @@ describe("MCP 工具的结果要如实", () => {
   });
 });
 
+describe("爆款库与达人库的工具", () => {
+  it("说明里写明边界：爆款只作参考，不是可发布的素材；系统不替员工给达人发消息", async () => {
+    const { core } = fakeCore();
+    const server = createMcpServer(actor, core);
+    const client = new Client({ name: "mcp-test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const instructions = client.getInstructions() ?? "";
+      expect(instructions).toContain("爆款库里的帖子是别人发布的内容");
+      expect(instructions).toContain("不要把它的图片、视频或原文当成可以发布的素材");
+      expect(instructions).toContain("系统不替员工给达人发消息");
+      expect(instructions).toContain("不要编造联系方式");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("导入工具不接受目录：读哪个目录只由管理员在页面上保存，AI 客户端指定不了路径", async () => {
+    const { core, mocks } = fakeCore();
+    const session = await connect(core);
+    try {
+      const result = await session.call("import_viral_posts", { requestId: REQUEST, dir: "/etc" });
+      expect(result.isError, result.text).toBe(false);
+      expect(mocks.importFromInstaHub.mock.calls).toEqual([[actor, { requestId: REQUEST }]]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("业务失败以 isError 返回：没有登记权限、达人归别人负责时，模型读得到原因", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.addCreator.mockRejectedValue(
+      new DomainError("FORBIDDEN", "当前身份没有“登记拆解与达人建联”的权限"),
+    );
+    mocks.getCreator.mockRejectedValue(new DomainError("NOT_FOUND", "记录不存在或无权访问"));
+    const session = await connect(core);
+    try {
+      const forbidden = await session.call("add_creator", {
+        requestId: REQUEST,
+        platform: "tiktok",
+        username: "a",
+      });
+      expect(forbidden.isError).toBe(true);
+      expect(JSON.parse(forbidden.text)).toEqual({
+        error: { code: "FORBIDDEN", message: "当前身份没有“登记拆解与达人建联”的权限", details: null },
+      });
+      const missing = await session.call("get_creator", { creatorId: CREATOR });
+      expect(missing.isError).toBe(true);
+      expect(JSON.parse(missing.text)).toEqual({
+        error: { code: "NOT_FOUND", message: "记录不存在或无权访问", details: null },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 describe("MCP 工具的入参校验", () => {
   it("入参不合格时在入口就被拦下，不会到达 core；字段之间的约束也在入口提示", async () => {
     const { core, mocks } = fakeCore();
@@ -480,6 +683,9 @@ describe("MCP 工具的入参校验", () => {
           { ...geoRecheck, status: "failed", mentioned: "yes" },
           "没有有效回答时不判断品牌提及",
         ],
+        ["get_viral_post", { postId: "abc" }, ""],
+        ["log_creator_event", { ...creatorEvent, kind: "send_dm" }, ""],
+        ["update_creator", { creatorId: CREATOR, changes: {} }, "没有要修改的内容"],
       ];
       for (const [name, args, hint] of attempts) {
         const outcome = await session.call(name, args);
