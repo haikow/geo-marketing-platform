@@ -106,6 +106,26 @@ export const viralConfigSchema = z.object({
 });
 export type ViralConfig = z.output<typeof viralConfigSchema>;
 
+export const shlinkConfigSchema = z.object({
+  /** Shlink 管理接口根地址，例如 http://127.0.0.1:8080。留空表示仅使用本地智能跳转路由，不连 Shlink。 */
+  SHLINK_BASE_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    z.url().nullable().default(null),
+  ),
+  /** Shlink API Key（X-Api-Key）。页面保存的值优先于这里。 */
+  SHLINK_API_KEY: z.string().default(""),
+  /** 公开短链访问前缀，例如 https://go.example.com。不填时优先用 SHLINK_BASE_URL，否则用应用自带 /r 路由。 */
+  SHLINK_PUBLIC_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    z.url().nullable().default(null),
+  ),
+  /** Shlink 多域名部署时指定的域名；不填用 Shlink 默认域名。 */
+  SHLINK_DOMAIN: z.string().trim().default(""),
+  /** Shlink REST API 请求超时（毫秒）。 */
+  SHLINK_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+});
+export type ShlinkConfig = z.output<typeof shlinkConfigSchema>;
+
 export function databaseConfig(): DatabaseConfig {
   return parse("数据库", databaseConfigSchema);
 }
@@ -140,4 +160,8 @@ export function appConfig(): AppConfig {
 
 export function viralConfig(): ViralConfig {
   return parse("爆款库", viralConfigSchema);
+}
+
+export function shlinkConfig(): ShlinkConfig {
+  return parse("Shlink 短链服务", shlinkConfigSchema);
 }

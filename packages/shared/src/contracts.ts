@@ -235,6 +235,49 @@ export type LlmSettingsInput = z.output<typeof llmSettingsInput>;
 export const llmTestInput = llmSettingsFields;
 export type LlmTestInput = z.output<typeof llmTestInput>;
 
+// ---- Shlink 自托管短链服务接入（管理员在页面或受控命令行配置）----
+
+const shlinkSettingsFields = z.object({
+  /** Shlink 管理接口根地址，例如 http://127.0.0.1:8080；传空字符串清除，回退环境变量 */
+  baseUrl: z
+    .union([
+      z.literal(""),
+      z.url().refine((value) => /^https?:\/\//i.test(value), "Shlink 接口地址只支持 http 或 https"),
+    ])
+    .optional(),
+  /** 省略表示保持不变；传空字符串表示清除，回退环境变量 */
+  apiKey: z
+    .string()
+    .max(400, "API Key 太长")
+    .refine((value) => value === "" || value.trim() !== "", "API Key 不能只有空格")
+    .transform((value) => value.trim())
+    .optional(),
+  /** 对外公开短链访问前缀，例如 https://go.example.com；传空字符串清除 */
+  publicUrl: z
+    .union([
+      z.literal(""),
+      z.url().refine((value) => /^https?:\/\//i.test(value), "公开短链前缀只支持 http 或 https"),
+    ])
+    .optional(),
+  /** 可选：Shlink 多域名下指定的短链域名 */
+  domain: z.string().trim().max(200, "域名最多 200 个字符").optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1000, "超时时间至少 1 秒")
+    .max(60_000, "超时时间最多 60 秒")
+    .optional(),
+});
+
+export const shlinkSettingsInput = shlinkSettingsFields.refine(
+  (value) => Object.values(value).some((field) => field !== undefined),
+  { message: "没有要修改的内容" },
+);
+export type ShlinkSettingsInput = z.output<typeof shlinkSettingsInput>;
+
+export const shlinkTestInput = shlinkSettingsFields;
+export type ShlinkTestInput = z.output<typeof shlinkTestInput>;
+
 // ---- 确认发布与发布任务（PRD 3.4.7 / 4.3 / 4.4）----
 
 /**
@@ -579,16 +622,40 @@ function optionalUrl(label: string) {
   );
 }
 
-/** 受控后台维护的接入配置，运营只读选择并复用（交互原型“App 与落地页接入配置”）。 */
+/** Apple 活动降级模式：campaign 使用官方活动归因；plain_store_clicks_only 仅统计点击不归因（PRD 3.5.5.1 #8）。 */
+export const iosFallbackModes = ["campaign", "plain_store_clicks_only"] as const;
+export type IosFallbackMode = (typeof iosFallbackModes)[number];
+export const IOS_FALLBACK_MODE_LABELS: Record<IosFallbackMode, string> = {
+  campaign: "官方活动归因",
+  plain_store_clicks_only: "普通商店页（仅统计点击）",
+};
+
+export const DEFAULT_ALLOWED_STORE_HOSTS = [
+  "apps.apple.com",
+  "itunes.apple.com",
+  "play.google.com",
+  "apps.example.com",
+  "play.example.com",
+] as const;
+
+/** 受控后台维护的接入配置，运营只读选择并复用（交互原型“App 与落地页接入配置” + V4.11.5 双店基础目标）。 */
 export const appPromotionConfigInput = z.object({
+  projectId: z.string().trim().min(1).max(40).default("AIGUTTA"),
+  appId: z.string().trim().min(1).max(60).default("GUTTA_APP"),
   appName: z.string().trim().min(1, "请填写 App 名称").max(100),
   campaignCode: z
     .string()
     .trim()
     .regex(/^[A-Za-z0-9_-]{2,40}$/, "活动编号只能用字母、数字、下划线和连字符"),
+  iosAppId: z.string().trim().max(60).default(""),
+  iosProviderToken: z.string().trim().max(80).default(""),
   iosStoreUrl: optionalUrl("App Store 活动链接"),
+  iosFallbackMode: z.enum(iosFallbackModes).default("campaign"),
+  androidPackage: z.string().trim().max(120).default(""),
   androidStoreUrl: optionalUrl("Google Play 商店地址"),
   landingUrl: optionalUrl("落地页地址"),
+  shortLinkDomain: z.string().trim().max(255).default(""),
+  allowedStoreHosts: z.array(z.string().trim().min(1).max(200)).max(20).default([...DEFAULT_ALLOWED_STORE_HOSTS]),
   /** not_connected 未接入 / pending 待核验 / verified 已核验 */
   integrationStatus: z.enum(["not_connected", "pending", "verified"]).default("not_connected"),
   note: z.string().trim().max(500).default(""),
@@ -694,6 +761,13 @@ export const saveStoreReportInput = z
     installs: storeMetric,
     /** true：记到活动级（共用主页入口只能确认到活动）；不传按任务入口的归属层级 */
     campaign: z.boolean().default(false),
+    /** 可选渠道标识（如 instagram）：仅在官方报表确能拆分到渠道时填写（PRD 3.5.5.1 #5） */
+    sourceCode: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "渠道标识只能用小写英文字母、数字、下划线或连字符")
+      .optional(),
     /** App Store Connect / Play Console */
     source: z.string().trim().max(60).optional(),
     evidenceUrl: optionalUrl("官方导出或截图的链接"),
@@ -723,6 +797,206 @@ export const saveStoreReportInput = z
   });
 export type SaveStoreReportInput = z.output<typeof saveStoreReportInput>;
 
-/** 运营总览按上海自然日查看推广数据；不填就是今天。 */
-export const promotionOverviewQuery = z.object({ day: ymd.optional() });
+/** 运营总览按上海自然日与多周期（日/周/月/年/自定义）查看推广数据；不传时默认最近 7 个自然日（含今日）（PRD 3.2.7）。 */
+export const promotionOverviewQuery = z
+  .object({
+    day: ymd.optional(),
+    period: z.enum(["day", "week", "month", "year", "custom"]).optional(),
+    start: ymd.optional(),
+    end: ymd.optional(),
+    platform: z.string().trim().max(48).optional(),
+    contentId: uuid.optional(),
+    mode: z.enum(["all", "direct", "landing"]).optional(),
+    sortBy: z.enum(["visits", "ios_installs", "android_acquisitions"]).optional(),
+  })
+  .superRefine((q, ctx) => {
+    if (q.start && q.end && q.end < q.start) {
+      ctx.addIssue({ code: "custom", path: ["end"], message: "结束日期不能早于开始日期" });
+    }
+  });
 export type PromotionOverviewQuery = z.output<typeof promotionOverviewQuery>;
+
+// ───── V4.11.5 全平台推广链接字典、主链接、渠道映射与外部指标同步 ─────
+
+export const RESERVED_SOURCE_CODES = new Set([
+  "all",
+  "none",
+  "unknown",
+  "unrecognized",
+  "direct",
+  "admin",
+  "api",
+  "system",
+  "default",
+  "null",
+  "undefined",
+  "test",
+]);
+
+/** 推广渠道唯一标识：小写英文、数字、下划线或连字符，排除系统保留字（PRD 3.5.5.1 #3）。 */
+export const sourceCodeSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "渠道标识只能用小写英文字母、数字、下划线或连字符，1 到 48 位")
+  .refine((code) => !RESERVED_SOURCE_CODES.has(code), "该渠道标识为系统保留字，请更换");
+
+export const createPromotionPlatformInput = z.object({
+  requestId: uuid,
+  displayName: z.string().trim().min(1, "请填写平台名称").max(60, "平台名称最多 60 个字符"),
+  sourceCode: sourceCodeSchema,
+});
+export type CreatePromotionPlatformInput = z.output<typeof createPromotionPlatformInput>;
+
+export const updatePromotionPlatformInput = z
+  .object({
+    platformId: uuid,
+    displayName: z.string().trim().min(1, "请填写平台名称").max(60).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine((v) => v.displayName !== undefined || v.enabled !== undefined, { message: "没有要修改的内容" });
+export type UpdatePromotionPlatformInput = z.output<typeof updatePromotionPlatformInput>;
+
+export const attributionScopes = ["content_platform", "content", "shared_campaign", "plain_store_clicks_only"] as const;
+export type AttributionScope = (typeof attributionScopes)[number];
+export const ATTRIBUTION_SCOPE_LABELS: Record<AttributionScope, string> = {
+  content_platform: "内容 × 平台独立活动",
+  content: "内容级共享活动",
+  shared_campaign: "活动级共享目标",
+  plain_store_clicks_only: "普通商店页（仅点击）",
+};
+
+/** 创建或复用主推广链接（带 requestId 幂等，PRD 3.5.5.1 #2/#6）。 */
+export const ensureMasterLinkInput = z.object({
+  requestId: uuid,
+  contentId: uuid,
+  entryType: z.enum(promotionEntryTypes).default("post"),
+  /** 可选自定义短链路径（如 grad-a）；不填时由系统按内容/活动生成稳定短码 */
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{1,47}$/, "短链路径只能用小写字母、数字、下划线或连字符，2 到 48 位")
+    .optional(),
+  /** 可选覆盖的双店官方推广链接（不填时继承受控后台预置配置） */
+  iosStoreUrl: optionalUrl("App Store 官方推广链接"),
+  androidStoreUrl: optionalUrl("Google Play 官方推广链接"),
+  iosFallbackMode: z.enum(iosFallbackModes).optional(),
+  videoId: z.string().trim().max(80).optional(),
+  activityId: z.string().trim().max(80).optional(),
+});
+export type EnsureMasterLinkInput = z.output<typeof ensureMasterLinkInput>;
+
+/** 更新主链接双店目标或渠道级活动目标（生成新配置版本，不新建主链接、不改历史回执）。 */
+export const updateMasterLinkTargetsInput = z
+  .object({
+    requestId: uuid,
+    masterLinkId: uuid,
+    iosStoreUrl: optionalUrl("App Store 官方推广链接"),
+    androidStoreUrl: optionalUrl("Google Play 官方推广链接"),
+    iosFallbackMode: z.enum(iosFallbackModes),
+    iosAttributionScope: z.enum(attributionScopes).default("content"),
+    androidAttributionScope: z.enum(["content_platform", "content", "shared_campaign"]).default("content"),
+    reason: z.string().trim().min(1, "请填写变更原因").max(300),
+  })
+  .superRefine((v, ctx) => {
+    if (!v.iosStoreUrl && !v.androidStoreUrl) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["iosStoreUrl"],
+        message: "请至少配置 App Store 或 Google Play 其中一个官方推广地址",
+      });
+    }
+  });
+export type UpdateMasterLinkTargetsInput = z.output<typeof updateMasterLinkTargetsInput>;
+
+/** 为主链接的某个渠道配置独立官方活动目标（PRD 3.5.5.1 #5）。 */
+export const upsertChannelTargetInput = z.object({
+  requestId: uuid,
+  masterLinkId: uuid,
+  sourceCode: sourceCodeSchema,
+  iosUrl: optionalUrl("iOS 渠道独立活动链接"),
+  androidUrl: optionalUrl("Android 渠道独立活动链接"),
+  iosCampaignToken: z.string().trim().max(120).optional(),
+  androidUtmSource: z.string().trim().max(120).optional(),
+  androidUtmCampaign: z.string().trim().max(120).optional(),
+  verified: z.boolean().default(false),
+});
+export type UpsertChannelTargetInput = z.output<typeof upsertChannelTargetInput>;
+
+/** 发前双端试跳核验记录（PRD 3.5.5.1 #7）。 */
+export const verifyMasterLinkInput = z.object({
+  requestId: uuid,
+  masterLinkId: uuid,
+  testedDevices: z.array(z.enum(["ios", "android", "other"])).min(1, "请至少选择一种已完成试跳的设备"),
+  note: z.string().trim().min(1, "请填写核验记录说明").max(500),
+});
+export type VerifyMasterLinkInput = z.output<typeof verifyMasterLinkInput>;
+
+/** 同步 Shlink 访问事件。 */
+export const syncShlinkVisitsInput = z.object({
+  masterLinkId: uuid.optional(),
+});
+export type SyncShlinkVisitsInput = z.output<typeof syncShlinkVisitsInput>;
+
+/**
+ * 外部指标同步/导入（Meta Ads 只读、社媒原生指标、App 内分析；PRD 3.5.5.3）。
+ * 同一 canonicalKey 只保留最新核验版本，不叠加重复导入。
+ */
+export const externalMetricSources = [
+  "meta_ads",
+  "instagram",
+  "facebook",
+  "x",
+  "app_analytics",
+] as const;
+export type ExternalMetricSource = (typeof externalMetricSources)[number];
+
+export const saveExternalMetricInput = z
+  .object({
+    requestId: uuid,
+    source: z.enum(externalMetricSources),
+    scopeType: z.enum(["app_overall", "campaign", "content", "platform", "publish_instance", "ad"]),
+    scopeKey: z.string().trim().min(1, "请填写归属范围标识").max(160),
+    windowStart: ymd,
+    windowEnd: ymd,
+    windowTimezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(60)
+      .refine(isTimeZone, "窗口时区不是有效的时区名")
+      .default("Asia/Shanghai"),
+    status: z.enum(storeReportStatuses).default("verified"),
+    /** Meta Ads 指标（按币种） */
+    currency: z.string().trim().toUpperCase().max(10).optional(),
+    spend: z.number().min(0).nullable().optional(),
+    impressions: z.number().int().min(0).nullable().optional(),
+    linkClicks: z.number().int().min(0).nullable().optional(),
+    /** 社媒视频/帖子原生指标 */
+    views: z.number().int().min(0).nullable().optional(),
+    reach: z.number().int().min(0).nullable().optional(),
+    stickerClicks: z.number().int().min(0).nullable().optional(),
+    likes: z.number().int().min(0).nullable().optional(),
+    replies: z.number().int().min(0).nullable().optional(),
+    reposts: z.number().int().min(0).nullable().optional(),
+    /** App 内分析事件 */
+    firstOpens: z.number().int().min(0).nullable().optional(),
+    firstSuccessfulSaves: z.number().int().min(0).nullable().optional(),
+    revisitsOrRerecords: z.number().int().min(0).nullable().optional(),
+    /** 关联的推广编号（仅可靠来源时填写） */
+    trackingId: z.string().trim().max(64).optional(),
+    adId: z.string().trim().max(80).optional(),
+    paidType: z.enum(["organic", "paid", "unknown"]).default("unknown"),
+    evidenceUrl: optionalUrl("官方导出或证据链接"),
+    note: z.string().trim().max(500).default(""),
+  })
+  .superRefine((m, ctx) => {
+    if (m.windowEnd < m.windowStart) {
+      ctx.addIssue({ code: "custom", path: ["windowEnd"], message: "统计窗口结束日期不能早于开始日期" });
+    }
+    if (m.source === "meta_ads" && m.spend !== undefined && m.spend !== null && !m.currency) {
+      ctx.addIssue({ code: "custom", path: ["currency"], message: "Meta 广告花费必须标明币种（如 USD）" });
+    }
+  });
+export type SaveExternalMetricInput = z.output<typeof saveExternalMetricInput>;

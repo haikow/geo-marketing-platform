@@ -71,6 +71,13 @@
       "when": 1796694779077,
       "tag": "0009_custom",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796823055411,
+      "tag": "0010_shlink_v4_11_5",
+      "breakpoints": true
     }
   ]
 }

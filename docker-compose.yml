@@ -1,5 +1,5 @@
 # 本地开发基础设施：只绑定 127.0.0.1，端口避开本机已有的 5432。
-# 用法：docker compose up -d postgres   （只装了独立版时用 docker-compose）
+# 用法：docker compose up -d          （只起数据库用 docker compose up -d postgres）
 name: geo-platform
 
 services:
@@ -23,5 +23,28 @@ services:
       timeout: 3s
       retries: 10
 
+  # 自托管 Shlink 短链与渠道统计服务（API-first、支持设备与查询参数动态重定向规则）
+  shlink:
+    image: shlinkio/shlink:stable
+    container_name: geo-platform-shlink
+    restart: unless-stopped
+    environment:
+      DEFAULT_DOMAIN: ${SHLINK_DOMAIN:-127.0.0.1:8080}
+      IS_HTTPS_ENABLED: ${SHLINK_HTTPS:-false}
+      INITIAL_API_KEY: ${SHLINK_API_KEY:-geo-shlink-dev-key}
+      TIMEZONE: Asia/Shanghai
+      ANONYMIZE_REMOTE_ADDR: "true"
+      DISABLE_TRACK_PARAM: "true"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - geo-platform-shlink:/etc/shlink/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/rest/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   geo-platform-pg:
+  geo-platform-shlink:

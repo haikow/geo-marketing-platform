@@ -111,8 +111,9 @@ export const publishTaskTable = pgTable(
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
-    /** App 推广的任务：确认发布那一刻锁定的推广入口配置。之后改配置不影响这个任务。 */
+    /** App 推广的任务：确认发布那一刻锁定的推广入口配置与主链接配置版本。之后改配置不影响这个任务。 */
     promotionBindingId: uuid("promotion_binding_id"),
+    masterLinkVersionId: uuid("master_link_version_id"),
     createdBy: text("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
