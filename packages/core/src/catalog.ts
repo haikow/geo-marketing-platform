@@ -19,12 +19,14 @@ import {
   assetUploadInput,
   businessDayRange,
   DomainError,
+  isVideoMimeType,
+  VIDEO_ASSET_MAX_BYTES,
 } from "@geo-platform/shared";
 import { and, asc, eq, isNull, or } from "drizzle-orm";
 import type { Actor } from "./actor.ts";
 import { requireScope } from "./actor.ts";
 import { writeAudit } from "./audit.ts";
-import { imageSize, matchesImageMime } from "./images.ts";
+import { imageSize, matchesImageMime, matchesVideoMime } from "./images.ts";
 import { isUniqueViolation, parseInput } from "./validate.ts";
 
 export interface EffectiveCatalog {
@@ -111,7 +113,7 @@ export interface ChannelAccountView {
   timezone: string;
 }
 
-/** P0 后台预置一个发布账号。API 未准入时不允许选择自动发帖。 */
+/** P0 后台预置默认发布账号（按创建时间最早的一条，保持单目标兼容）。API 未准入时不允许选择自动发帖。 */
 export async function getChannelAccount(tx: Tx): Promise<ChannelAccountView | null> {
   const [account] = await tx
     .select({
@@ -126,14 +128,35 @@ export async function getChannelAccount(tx: Tx): Promise<ChannelAccountView | nu
       timezone: channelAccountTable.timezone,
     })
     .from(channelAccountTable)
+    .orderBy(asc(channelAccountTable.createdAt))
     .limit(1);
   return account ?? null;
 }
 
+/** 列出全部已配置的发布账号（Instagram / Facebook Page / X 等首批多目标选择）。 */
+export async function listChannelAccounts(tx: Tx): Promise<ChannelAccountView[]> {
+  return tx
+    .select({
+      id: channelAccountTable.id,
+      platform: channelAccountTable.platform,
+      handle: channelAccountTable.handle,
+      displayName: channelAccountTable.displayName,
+      market: channelAccountTable.market,
+      language: channelAccountTable.language,
+      apiStatus: channelAccountTable.apiStatus,
+      manualEnabled: channelAccountTable.manualEnabled,
+      timezone: channelAccountTable.timezone,
+    })
+    .from(channelAccountTable)
+    .orderBy(asc(channelAccountTable.createdAt));
+}
+
 export interface AssetView {
   id: string;
-  /** 展示用序号：素材库里怎么称呼这张图 */
+  /** 展示用序号：素材库里怎么称呼这份素材 */
   serial: number;
+  /** image 或 video */
+  kind: string;
   url: string;
   mimeType: string;
   width: number | null;
@@ -151,6 +174,7 @@ export async function listAssets(tx: Tx, ownerId: string | null): Promise<AssetV
     .select({
       id: assetTable.id,
       serial: assetTable.serial,
+      kind: assetTable.kind,
       url: assetTable.url,
       mimeType: assetTable.mimeType,
       width: assetTable.width,
@@ -196,6 +220,9 @@ const EXT_BY_MIME: Record<AssetMimeType, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
 };
 
 const BASE64_CHARS = new Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
@@ -215,21 +242,21 @@ function isBase64(text: string): boolean {
   return !(padding === 2 && end % 4 !== 2) && !(padding === 1 && end % 4 !== 3);
 }
 
-function decodeBase64(value: string): Uint8Array {
+function decodeBase64(value: string, maxBytes: number, mediaLabel: "图片" | "视频"): Uint8Array {
   const compact = value.replace(/\s+/g, "");
   // base64 每 4 个字符表示 3 字节：先按长度拦下超限的文件，再做后面的检查。
-  const maxChars = Math.ceil(ASSET_MAX_BYTES / 3) * 4;
+  const maxChars = Math.ceil(maxBytes / 3) * 4;
   if (compact.length > maxChars) {
-    throw new DomainError("VALIDATION", `图片不能超过 ${ASSET_MAX_BYTES / 1024 / 1024} MB`);
+    throw new DomainError("VALIDATION", `${mediaLabel}不能超过 ${maxBytes / 1024 / 1024} MB`);
   }
   if (!isBase64(compact)) {
-    throw new DomainError("VALIDATION", "图片数据不是合法的 base64");
+    throw new DomainError("VALIDATION", `${mediaLabel}数据不是合法的 base64`);
   }
   return new Uint8Array(Buffer.from(compact, "base64"));
 }
 
 /**
- * 上传已获授权的图片（交互原型 02.02）。许可来源必填；有效期与长期授权至少填一项，
+ * 上传已获授权的图片或已有视频（交互原型 02.02 / V4.11.6）。许可来源必填；有效期与长期授权至少填一项，
  * 有效期已经过去的不能上传。文件内容要与声明的格式一致。requestId 是幂等键。
  */
 export async function uploadAsset(
@@ -240,31 +267,38 @@ export async function uploadAsset(
 ): Promise<UploadedAsset> {
   requireScope(actor, "content:write");
   const input = parseInput(assetUploadInput, raw);
+  const isVideo = isVideoMimeType(input.mimeType);
+  const mediaLabel = isVideo ? "视频" : "图片";
+  const maxBytes = isVideo ? VIDEO_ASSET_MAX_BYTES : ASSET_MAX_BYTES;
   if (!input.longTerm && !input.licenseValidUntil) {
     throw new DomainError("VALIDATION", "请补齐有效期或明确长期授权");
   }
   // 有效期按上海时间的自然日算：填的这一天到结束都有效，存这一天的最后一刻。
   const day = input.licenseValidUntil ? businessDayRange(input.licenseValidUntil) : null;
   if (input.licenseValidUntil && (!day || day.end <= new Date())) {
-    throw new DomainError("LICENSE_INVALID", "图片许可已过期，请更换图片。");
+    throw new DomainError(
+      "LICENSE_INVALID",
+      isVideo ? "视频许可已过期，请更换视频。" : "图片许可已过期，请更换图片。",
+    );
   }
-  const data = decodeBase64(input.dataBase64);
-  if (data.byteLength > ASSET_MAX_BYTES) {
-    throw new DomainError("VALIDATION", `图片不能超过 ${ASSET_MAX_BYTES / 1024 / 1024} MB`);
+  const data = decodeBase64(input.dataBase64, maxBytes, mediaLabel);
+  if (data.byteLength > maxBytes) {
+    throw new DomainError("VALIDATION", `${mediaLabel}不能超过 ${maxBytes / 1024 / 1024} MB`);
   }
-  // 只看扩展名不可靠：上传头几个字节必须真的是这种图片。
-  if (!matchesImageMime(data, input.mimeType)) {
-    throw new DomainError("VALIDATION", "文件内容与图片格式不符");
+  // 只看扩展名不可靠：上传头几个字节必须真的是声明的图片或视频容器。
+  if (isVideo ? !matchesVideoMime(data, input.mimeType) : !matchesImageMime(data, input.mimeType)) {
+    throw new DomainError("VALIDATION", `文件内容与${mediaLabel}格式不符`);
   }
   if (!store) {
     throw new DomainError("INTERNAL", "服务端还没有配置文件存储，暂时不能上传");
   }
-  const size = imageSize(data, input.mimeType);
+  const size = isVideo ? null : imageSize(data, input.mimeType);
 
   // 返回给调用方和幂等回查用的同一组字段。
   const view = {
     id: assetTable.id,
     serial: assetTable.serial,
+    kind: assetTable.kind,
     storageKey: assetTable.storageKey,
     url: assetTable.url,
     mimeType: assetTable.mimeType,
@@ -293,6 +327,7 @@ export async function uploadAsset(
         .values({
           brandId: catalog.brand.id,
           productId: catalog.product.id,
+          kind: isVideo ? "video" : "image",
           ownerId: actor.userId,
           storageKey,
           url,

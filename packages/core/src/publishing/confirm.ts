@@ -1,28 +1,38 @@
 // 确认发布（PRD 3.4.7 /“发布安全”）与改期 / 切换方式（PRD 3.4.8、4.4）：
 // 员工确认“最终发出去的就是这一版”，服务端在这里做发布前检查，锁定版本，建立发布计划与单账号任务。
 // 确认成功只代表已提交，不代表已经发布；真实发布由人工办理或渠道 API 完成。
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  channelAccountTable,
   confirmationTable,
   contentTable,
   contentVersionTable,
   type Db,
   promotionBindingTable,
+  promotionMasterLinkTable,
+  promotionMasterLinkVersionTable,
+  promotionPlatformTable,
   publishPlanTable,
   publishTaskTable,
   type Tx,
+  taskEventTable,
 } from "@geo-platform/db";
 import {
+  type AppPromotionConfig,
+  appPromotionConfigInput,
   type ConfirmPublishInput,
+  confirmPublishBatchInput,
   confirmPublishInput,
   DomainError,
   formatCode,
   isTaskBlocking,
   type PublishMode,
+  type PublishPlacement,
   parseWallTime,
   rescheduleTaskInput,
   resolveZonedTime,
   type TaskStatus,
+  type TrafficType,
 } from "@geo-platform/shared";
 import { and, eq } from "drizzle-orm";
 import { type Actor, requireScope } from "../actor.ts";
@@ -30,6 +40,12 @@ import { writeAudit } from "../audit.ts";
 import { type ChannelAccountView, getChannelAccount } from "../catalog.ts";
 import { refreshContentDisplay } from "../content/display.ts";
 import { assertAssetsUsable, type ContentAssetView, loadVersionAssets } from "../content/service.ts";
+import {
+  allowedHostsFromConfig,
+  ensureBuiltinPlatforms,
+  resolveMasterUrl,
+} from "../promotion/master-links.ts";
+import { isSafeStoreUrl } from "../promotion/redirect.ts";
 import { applyTaskEvent } from "../tasks.ts";
 import { parseInput } from "../validate.ts";
 import { getPublishTask, type PublishTaskView } from "./service.ts";
@@ -122,8 +138,77 @@ function assertAccountUsable(account: ChannelAccountView, publishMode: PublishMo
   }
 }
 
+async function resolveTargetAccount(tx: Tx, accountId?: string): Promise<ChannelAccountView> {
+  if (accountId) {
+    const [account] = await tx
+      .select({
+        id: channelAccountTable.id,
+        platform: channelAccountTable.platform,
+        handle: channelAccountTable.handle,
+        displayName: channelAccountTable.displayName,
+        market: channelAccountTable.market,
+        language: channelAccountTable.language,
+        apiStatus: channelAccountTable.apiStatus,
+        manualEnabled: channelAccountTable.manualEnabled,
+        timezone: channelAccountTable.timezone,
+      })
+      .from(channelAccountTable)
+      .where(eq(channelAccountTable.id, accountId))
+      .limit(1);
+    if (!account) throw new DomainError("VALIDATION", "所选发布账号不存在");
+    return account;
+  }
+  const fallback = await getChannelAccount(tx);
+  if (!fallback) throw new DomainError("INTERNAL", "尚未配置发布账号，请联系管理员");
+  return fallback;
+}
+
+function resolveTargetPlacement(
+  platform: string,
+  placement: PublishPlacement | undefined,
+  storySemiAuto: boolean | undefined,
+  publishMode: PublishMode,
+): { placement: PublishPlacement; storySemiAuto: boolean } {
+  const p = platform.toLowerCase();
+  const resolvedPlacement: PublishPlacement =
+    placement ??
+    (p === "facebook" ? "page_feed" : p === "x" ? "x_post" : p === "instagram" ? "feed" : "manual_entry");
+
+  if (resolvedPlacement === "story" && p !== "instagram") {
+    throw new DomainError("VALIDATION", "Story 版位仅适用于 Instagram 账号");
+  }
+  if (resolvedPlacement === "story" && publishMode === "api") {
+    throw new DomainError(
+      "VALIDATION",
+      "Instagram Story 贴纸在 P0 需使用半自动人工办理，不支持自动 API 发布",
+    );
+  }
+  if (storySemiAuto === true && (p !== "instagram" || resolvedPlacement !== "story")) {
+    throw new DomainError("VALIDATION", "Story 贴纸半自动仅适用于 Instagram Story 版位");
+  }
+  if (resolvedPlacement === "page_feed" && p !== "facebook") {
+    throw new DomainError("VALIDATION", "Facebook Page 版位仅适用于 Facebook 主页账号");
+  }
+  if (resolvedPlacement === "x_post" && p !== "x") {
+    throw new DomainError("VALIDATION", "X 帖子版位仅适用于 X 账号");
+  }
+  return {
+    placement: resolvedPlacement,
+    storySemiAuto: resolvedPlacement === "story" ? true : Boolean(storySemiAuto),
+  };
+}
+
+function deriveIndexedUuid(baseUuid: string, index: number): string {
+  const hex = createHash("sha256").update(`${baseUuid}:${index}`).digest("hex").slice(0, 32).split("");
+  hex[12] = "4";
+  const variantNibble = (Number.parseInt(hex[16] ?? "0", 16) & 0x3) | 0x8;
+  hex[16] = variantNibble.toString(16);
+  const s = hex.join("");
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`;
+}
+
 /**
- * 同一个版本、同一个账号上还在占着发布位的任务：能安全替代的替代掉，其余的拒绝。
+ * 同一个版本、同一个账号与版位上还在占着发布位的任务：能安全替代的替代掉，其余的拒绝。
  * 返回最后被替代的那个任务，新任务用它记下“接替了谁”。
  */
 async function supersedeOpenTasks(
@@ -131,13 +216,20 @@ async function supersedeOpenTasks(
   actor: Actor,
   versionId: string,
   accountId: string,
+  placement: PublishPlacement,
   requestId: string,
   reason: string,
 ): Promise<string | null> {
   const open = await tx
     .select()
     .from(publishTaskTable)
-    .where(and(eq(publishTaskTable.versionId, versionId), eq(publishTaskTable.accountId, accountId)));
+    .where(
+      and(
+        eq(publishTaskTable.versionId, versionId),
+        eq(publishTaskTable.accountId, accountId),
+        eq(publishTaskTable.placement, placement),
+      ),
+    );
   let supersededId: string | null = null;
   for (const task of open) {
     if (!isTaskBlocking(task.status)) continue;
@@ -168,6 +260,10 @@ interface PlanDraft {
   contentId: string;
   version: typeof contentVersionTable.$inferSelect;
   account: ChannelAccountView;
+  placement: PublishPlacement;
+  trafficType: TrafficType;
+  storySemiAuto: boolean;
+  requireApproval: boolean;
   publishMode: PublishMode;
   schedule: ResolvedSchedule;
   checklist: ConfirmPublishInput["checklist"];
@@ -188,7 +284,109 @@ async function insertPlanWithTask(
 ): Promise<{ planId: string; taskId: string }> {
   const { version, account, schedule } = draft;
 
-  // 不可变快照：确认的那一刻，实际要发出去的文案、素材与发布设置。
+  // App 推广：确认发布前先校验平台是否停用、双店/落地页目标是否合法，并锁定当时的推广入口与主链接配置版本（PRD 3.5.5.1 #9）。
+  const [promotion] = await tx
+    .select({
+      id: promotionBindingTable.id,
+      entryType: promotionBindingTable.entryType,
+      entryCode: promotionBindingTable.entryCode,
+      masterLinkId: promotionBindingTable.masterLinkId,
+      masterLinkVersionId: promotionBindingTable.masterLinkVersionId,
+      config: promotionBindingTable.config,
+    })
+    .from(promotionBindingTable)
+    .where(and(eq(promotionBindingTable.contentId, draft.contentId), eq(promotionBindingTable.active, true)))
+    .limit(1);
+
+  let lockedMasterLinkVersionId: string | null = null;
+  let promotionSnapshot: Record<string, unknown> | null = null;
+
+  if (promotion) {
+    await ensureBuiltinPlatforms(tx);
+    const platformCode = account.platform.toLowerCase();
+    const [platformRow] = await tx
+      .select({ enabled: promotionPlatformTable.enabled, displayName: promotionPlatformTable.displayName })
+      .from(promotionPlatformTable)
+      .where(eq(promotionPlatformTable.sourceCode, platformCode))
+      .limit(1);
+    if (platformRow && !platformRow.enabled) {
+      throw new DomainError("CONFLICT", `推广平台 ${platformRow.displayName} 已停用，禁止新分发`);
+    }
+
+    const parsedCfg = appPromotionConfigInput.safeParse(promotion.config);
+    const appCfg: AppPromotionConfig | null = parsedCfg.success ? parsedCfg.data : null;
+    const rawCfgObj = (promotion.config ?? {}) as Record<string, unknown>;
+    const mode =
+      rawCfgObj.promotionMode === "direct" || rawCfgObj.promotionMode === "landing"
+        ? rawCfgObj.promotionMode
+        : promotion.masterLinkId
+          ? "direct"
+          : "landing";
+
+    if (promotion.masterLinkId) {
+      const [link] = await tx
+        .select()
+        .from(promotionMasterLinkTable)
+        .where(eq(promotionMasterLinkTable.id, promotion.masterLinkId))
+        .limit(1);
+      if (link) {
+        const [ver] = promotion.masterLinkVersionId
+          ? await tx
+              .select()
+              .from(promotionMasterLinkVersionTable)
+              .where(eq(promotionMasterLinkVersionTable.id, promotion.masterLinkVersionId))
+              .limit(1)
+          : await tx
+              .select()
+              .from(promotionMasterLinkVersionTable)
+              .where(
+                and(
+                  eq(promotionMasterLinkVersionTable.masterLinkId, link.id),
+                  eq(promotionMasterLinkVersionTable.versionNo, link.activeVersionNo),
+                ),
+              )
+              .limit(1);
+        if (ver) {
+          lockedMasterLinkVersionId = ver.id;
+          const hosts = allowedHostsFromConfig(appCfg);
+          if (mode === "direct") {
+            const iosOk = isSafeStoreUrl(ver.iosStoreUrl, hosts);
+            const androidOk = isSafeStoreUrl(ver.androidStoreUrl, hosts);
+            if (!iosOk && !androidOk) {
+              throw new DomainError(
+                "CONFLICT",
+                "推广主链接缺少通过白名单核验的官方商店目标地址，无法确认发布",
+              );
+            }
+          }
+          const masterUrl = resolveMasterUrl(link, appCfg);
+          const derived = new URL(masterUrl);
+          derived.searchParams.set("src", platformCode);
+          promotionSnapshot = {
+            bindingId: promotion.id,
+            entryType: promotion.entryType,
+            trackingId: link.trackingId,
+            mode,
+            masterLinkId: link.id,
+            promotionCode: link.promotionCode,
+            masterUrl,
+            derivedBaseUrl: derived.toString(),
+            configVersion: ver.versionNo,
+            iosFallbackMode: ver.iosFallbackMode,
+          };
+        }
+      }
+    } else {
+      promotionSnapshot = {
+        bindingId: promotion.id,
+        entryType: promotion.entryType,
+        trackingId: promotion.entryCode,
+        mode,
+      };
+    }
+  }
+
+  // 不可变快照：确认的那一刻，实际要发出去的文案、素材、发布设置与锁定的推广配置。
   const snapshot = {
     title: version.title,
     topic: version.topic,
@@ -212,6 +410,9 @@ async function insertPlanWithTask(
       market: account.market,
       language: account.language,
     },
+    placement: draft.placement,
+    trafficType: draft.trafficType,
+    storySemiAuto: draft.storySemiAuto,
     publishMode: draft.publishMode,
     schedule: {
       type: schedule.scheduleType,
@@ -220,6 +421,7 @@ async function insertPlanWithTask(
       timezone: schedule.timezone,
       scheduledAt: schedule.scheduledAt.toISOString(),
     },
+    promotion: promotionSnapshot,
   };
 
   const planId = randomUUID();
@@ -281,6 +483,9 @@ async function insertPlanWithTask(
     contentId: draft.contentId,
     versionId: version.id,
     accountId: account.id,
+    placement: draft.placement,
+    trafficType: draft.trafficType,
+    storySemiAuto: draft.storySemiAuto,
     publishMode: draft.publishMode,
     scheduleType: schedule.scheduleType,
     localDate: schedule.localDate,
@@ -291,12 +496,7 @@ async function insertPlanWithTask(
     requestId: draft.requestId,
     createdBy: actor.userId,
   });
-  // App 推广：确认发布这一刻锁定稿件的推广入口配置，之后改配置不影响这个任务（交互原型“保存确认规则”）。
-  const [promotion] = await tx
-    .select({ id: promotionBindingTable.id })
-    .from(promotionBindingTable)
-    .where(and(eq(promotionBindingTable.contentId, draft.contentId), eq(promotionBindingTable.active, true)))
-    .limit(1);
+  const now = new Date();
   const [created] = await tx
     .insert(publishTaskTable)
     .values({
@@ -304,17 +504,38 @@ async function insertPlanWithTask(
       contentId: draft.contentId,
       versionId: version.id,
       accountId: account.id,
+      placement: draft.placement,
+      trafficType: draft.trafficType,
+      storySemiAuto: draft.storySemiAuto,
+      approvalStatus: draft.requireApproval ? "pending_approval" : "approved",
+      approvalNote: draft.requireApproval ? "" : draft.checklist.note,
+      approvedBy: draft.requireApproval ? null : actor.userId,
+      approvedAt: draft.requireApproval ? null : now,
       publishMode: draft.publishMode,
+      status: draft.requireApproval ? "paused" : "pending",
+      pauseReason: draft.requireApproval ? "待人工审批通过后派发" : null,
       scheduledAt: schedule.scheduledAt,
       supersedesTaskId: draft.supersedesTaskId,
       promotionBindingId: promotion?.id ?? null,
+      masterLinkVersionId: lockedMasterLinkVersionId,
       createdBy: actor.userId,
     })
     .returning({ id: publishTaskTable.id });
   if (!created) throw new DomainError("INTERNAL", "发布任务写入失败");
 
-  // 人工方式：计划成立即派单，进入“待人工发布”。自动方式要等执行进程到了时间来领。
-  if (draft.publishMode === "manual") {
+  if (draft.requireApproval) {
+    await tx.insert(taskEventTable).values({
+      taskId: created.id,
+      fromStatus: null,
+      toStatus: "paused",
+      event: "pause",
+      actorId: actor.userId,
+      actorVia: actor.via,
+      reason: "提交人工审批，待通过后派发",
+      requestId: draft.requestId,
+    });
+  } else if (draft.publishMode === "manual") {
+    // 人工方式（含 Story 半自动）：审批通过后立即派单，进入“待人工发布”。自动方式要等执行进程到了时间来领。
     await applyTaskEvent(tx, {
       taskId: created.id,
       event: "dispatch",
@@ -376,15 +597,23 @@ export async function confirmPublish(db: Db, actor: Actor, raw: unknown): Promis
     }
 
     const assets = await precheck(tx, actor, version.id, version.body);
-    const account = await getChannelAccount(tx);
-    if (!account) throw new DomainError("INTERNAL", "尚未配置发布账号，请联系管理员");
+    const account = await resolveTargetAccount(tx, input.accountId);
+    const { placement, storySemiAuto } = resolveTargetPlacement(
+      account.platform,
+      input.placement,
+      input.storySemiAuto,
+      input.publishMode,
+    );
     assertAccountUsable(account, input.publishMode);
+    const trafficType: TrafficType = input.trafficType ?? "organic";
+    const requireApproval = Boolean(input.requireApproval);
     const schedule = resolveSchedule(input.schedule, account.timezone, now);
     const supersedesTaskId = await supersedeOpenTasks(
       tx,
       actor,
       version.id,
       account.id,
+      placement,
       input.requestId,
       "重新确认发布，原任务由新计划替代",
     );
@@ -394,6 +623,10 @@ export async function confirmPublish(db: Db, actor: Actor, raw: unknown): Promis
       contentId: content.id,
       version,
       account,
+      placement,
+      trafficType,
+      storySemiAuto,
+      requireApproval,
       publishMode: input.publishMode,
       schedule,
       checklist: input.checklist,
@@ -414,6 +647,10 @@ export async function confirmPublish(db: Db, actor: Actor, raw: unknown): Promis
         contentId: content.id,
         versionId: version.id,
         taskId: created.taskId,
+        accountId: account.id,
+        placement,
+        storySemiAuto,
+        requireApproval,
         publishMode: input.publishMode,
         supersedesTaskId,
       },
@@ -423,6 +660,141 @@ export async function confirmPublish(db: Db, actor: Actor, raw: unknown): Promis
   });
 
   return getPublishTask(db, actor, taskId);
+}
+
+/**
+ * V4.11.6 多目标批量确认或提交人工审批：同一稿件版本一次锁定多个平台/版位目标，各目标独立审批、独立回执（PRD MVP-08/09 / AC-ATTR-13）。
+ */
+export async function confirmBatchPublish(db: Db, actor: Actor, raw: unknown): Promise<PublishTaskView[]> {
+  requireScope(actor, "publish:confirm");
+  const input = parseInput(confirmPublishBatchInput, raw);
+  const now = new Date();
+
+  const seenTargetKeys = new Set<string>();
+  for (const t of input.targets) {
+    const key = `${t.accountId}:${t.placement}`;
+    if (seenTargetKeys.has(key)) {
+      throw new DomainError("VALIDATION", "同一批次不能重复添加相同的账号与版位目标");
+    }
+    seenTargetKeys.add(key);
+  }
+
+  const derivedRequestIds = input.targets.map((_, idx) => deriveIndexedUuid(input.requestId, idx));
+
+  const taskIds = await db.transaction(async (tx) => {
+    const firstReplay = await findPlanByRequestId(tx, derivedRequestIds[0] ?? input.requestId);
+    if (firstReplay) {
+      assertCanAccess(actor, firstReplay.ownerId);
+      const replayedIds: string[] = [];
+      for (const reqId of derivedRequestIds) {
+        const found = await findPlanByRequestId(tx, reqId);
+        if (found) replayedIds.push(found.taskId);
+      }
+      if (replayedIds.length === derivedRequestIds.length) return replayedIds;
+    }
+
+    const [version] = await tx
+      .select()
+      .from(contentVersionTable)
+      .where(eq(contentVersionTable.id, input.versionId))
+      .for("update");
+    if (!version) throw new DomainError("NOT_FOUND", "稿件不存在或无权访问");
+    const [content] = await tx.select().from(contentTable).where(eq(contentTable.id, version.contentId));
+    if (!content) throw new DomainError("NOT_FOUND", "稿件不存在或无权访问");
+    assertCanAccess(actor, content.ownerId);
+
+    const committedFirst = await findPlanByRequestId(tx, derivedRequestIds[0] ?? input.requestId);
+    if (committedFirst) {
+      const replayedIds: string[] = [];
+      for (const reqId of derivedRequestIds) {
+        const found = await findPlanByRequestId(tx, reqId);
+        if (found) replayedIds.push(found.taskId);
+      }
+      return replayedIds;
+    }
+
+    if (content.currentVersionId !== version.id || version.status === "superseded") {
+      throw new DomainError("CONFLICT", "稿件已有更新的版本，请刷新后基于当前版本确认");
+    }
+
+    const assets = await precheck(tx, actor, version.id, version.body);
+    const createdTaskIds: string[] = [];
+
+    for (let idx = 0; idx < input.targets.length; idx++) {
+      const target = input.targets[idx];
+      const targetReqId = derivedRequestIds[idx];
+      if (!target || !targetReqId) continue;
+
+      const account = await resolveTargetAccount(tx, target.accountId);
+      const { placement, storySemiAuto } = resolveTargetPlacement(
+        account.platform,
+        target.placement,
+        target.storySemiAuto,
+        target.publishMode,
+      );
+      assertAccountUsable(account, target.publishMode);
+      const schedule = resolveSchedule(target.schedule, account.timezone, now);
+      const supersedesTaskId = await supersedeOpenTasks(
+        tx,
+        actor,
+        version.id,
+        account.id,
+        placement,
+        targetReqId,
+        "重新确认多目标发布，原任务由新计划替代",
+      );
+
+      const created = await insertPlanWithTask(tx, actor, {
+        requestId: targetReqId,
+        contentId: content.id,
+        version,
+        account,
+        placement,
+        trafficType: target.trafficType,
+        storySemiAuto,
+        requireApproval: input.requireApproval,
+        publishMode: target.publishMode,
+        schedule,
+        checklist: input.checklist,
+        assets,
+        supersedesTaskId,
+        recordAiConfirmation: idx === 0,
+        dispatchReason: "",
+      });
+
+      await writeAudit(tx, {
+        actor,
+        objectType: "publish_plan",
+        objectId: created.planId,
+        action: "publish.confirm_batch",
+        toStatus: "confirmed",
+        requestId: targetReqId,
+        metadata: {
+          batchRequestId: input.requestId,
+          targetIndex: idx,
+          contentId: content.id,
+          versionId: version.id,
+          taskId: created.taskId,
+          accountId: account.id,
+          placement,
+          storySemiAuto,
+          requireApproval: input.requireApproval,
+          publishMode: target.publishMode,
+          supersedesTaskId,
+        },
+      });
+      createdTaskIds.push(created.taskId);
+    }
+
+    await refreshContentDisplay(tx, content.id);
+    return createdTaskIds;
+  });
+
+  const views: PublishTaskView[] = [];
+  for (const id of taskIds) {
+    views.push(await getPublishTask(db, actor, id));
+  }
+  return views;
 }
 
 /** 任务已经不在“可以改”的状态时，说明为什么不能改。 */
@@ -489,11 +861,17 @@ export async function rescheduleTask(
     const committed = await findPlanByRequestId(tx, input.requestId);
     if (committed) return committed.taskId;
 
-    // 改期等于重新确认一次计划：发布前检查、账号资格和时间都要再过一遍。
+    // 改期等于重新确认一次计划：发布前检查、原任务账号资格、版位和时间都要再过一遍。
     const assets = await precheck(tx, actor, version.id, version.body);
-    const account = await getChannelAccount(tx);
-    if (!account) throw new DomainError("INTERNAL", "尚未配置发布账号，请联系管理员");
+    const account = await resolveTargetAccount(tx, task.accountId);
+    const { placement, storySemiAuto } = resolveTargetPlacement(
+      account.platform,
+      input.placement ?? (task.placement as PublishPlacement),
+      input.storySemiAuto ?? task.storySemiAuto,
+      input.publishMode,
+    );
     assertAccountUsable(account, input.publishMode);
+    const trafficType: TrafficType = input.trafficType ?? (task.trafficType as TrafficType) ?? "organic";
     const schedule = resolveSchedule(input.schedule, account.timezone, now);
 
     const taskCode = formatCode("PUB", task.serial);
@@ -503,6 +881,7 @@ export async function rescheduleTask(
       actor,
       version.id,
       account.id,
+      placement,
       input.requestId,
       "改期 / 切换方式：旧计划作废，由新计划接替",
     );
@@ -511,6 +890,10 @@ export async function rescheduleTask(
       contentId: content.id,
       version,
       account,
+      placement,
+      trafficType,
+      storySemiAuto,
+      requireApproval: false,
       publishMode: input.publishMode,
       schedule,
       checklist: input.checklist,

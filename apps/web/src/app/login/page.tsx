@@ -10,11 +10,16 @@ import { LoginForm } from "@/components/app/login-form";
 export const metadata: Metadata = { title: "登录" };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  // 已登录的员工直接进入工作台。入口层不判断 Cookie 是否有效，这里的校验才是准的。
+  // 已登录的员工直接进入工作台：具备发帖或管理资格的默认落到“运营总览”，无发帖资格的落到“内容列表”。
   const params = await searchParams;
-  const next = safeNextPath(typeof params.next === "string" ? params.next : undefined);
+  const rawNext = typeof params.next === "string" ? params.next : undefined;
+  const safeNext = safeNextPath(rawNext);
+  const explicitNext = rawNext && safeNext !== "/" ? safeNext : null;
   const actor = await getCore().identity.resolveActor(await headers(), "web");
-  if (actor) redirect(next);
+  if (actor) {
+    const canViewOverview = actor.scopes.includes("publish:confirm");
+    redirect(explicitNext ?? (canViewOverview ? "/overview" : "/"));
+  }
 
   return (
     <main className="flex min-h-svh flex-1 justify-center bg-background px-4 pt-20 pb-16">
@@ -22,7 +27,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <h1 className="text-[27px] leading-tight font-bold">员工登录</h1>
         <p className="mt-1 text-sm text-muted-foreground">公司内部 GEO 智能营销中台</p>
         <div className="mt-5">
-          <LoginForm next={next} />
+          <LoginForm next={explicitNext} />
         </div>
       </div>
     </main>

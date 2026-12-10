@@ -156,4 +156,40 @@ describe("上传授权图片", () => {
       message: "服务端还没有配置文件存储，暂时不能上传",
     });
   });
+
+  it("支持上传已有授权视频（MP4 / WebM / MOV），记录 kind=video 并拦截伪造文件头", async () => {
+    const alice = await createEmployee(core, { username: "alice" });
+    // 标准 ISO BMFF MP4 ftyp 盒子头
+    const mp4Head = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
+    ]);
+    const videoAsset = await core.catalog.uploadAsset(
+      actorOf(alice),
+      upload({
+        fileName: "grad-story.mp4",
+        mimeType: "video/mp4",
+        dataBase64: mp4Head.toString("base64"),
+      }),
+    );
+    expect(videoAsset).toMatchObject({
+      kind: "video",
+      mimeType: "video/mp4",
+      width: null,
+      height: null,
+    });
+    expect(videoAsset.storageKey.endsWith(".mp4")).toBe(true);
+
+    // 用 PNG 文件头冒充 MP4 视频时被拦截
+    const fakeVideo = await errorOf(
+      core.catalog.uploadAsset(
+        actorOf(alice),
+        upload({
+          fileName: "fake.mp4",
+          mimeType: "video/mp4",
+          dataBase64: PNG_1X1.toString("base64"),
+        }),
+      ),
+    );
+    expect(fakeVideo).toMatchObject({ code: "VALIDATION", message: "文件内容与视频格式不符" });
+  });
 });

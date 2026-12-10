@@ -118,6 +118,55 @@ export const CHANNEL_PLATFORMS: Record<string, ChannelPlatformRule> = {
     reservedPaths: ["p", "reel", "reels", "tv", "share", "explore", "stories"],
     composeUrl: "https://www.instagram.com/",
   },
+  facebook: {
+    label: "Facebook",
+    hosts: ["facebook.com", "fb.com"],
+    reservedPaths: [
+      "permalink.php",
+      "story.php",
+      "photo",
+      "photo.php",
+      "watch",
+      "reel",
+      "reels",
+      "share",
+      "posts",
+      "videos",
+      "events",
+      "groups",
+    ],
+    composeUrl: "https://www.facebook.com/",
+  },
+  x: {
+    label: "X",
+    hosts: ["x.com", "twitter.com"],
+    reservedPaths: ["i", "intent", "home", "explore", "search", "hashtag", "share"],
+    composeUrl: "https://x.com/compose/post",
+  },
+  tiktok: {
+    label: "TikTok",
+    hosts: ["tiktok.com"],
+    reservedPaths: ["t", "v", "tag", "music", "discover", "explore"],
+    composeUrl: "https://www.tiktok.com/upload",
+  },
+  youtube: {
+    label: "YouTube",
+    hosts: ["youtube.com", "youtu.be"],
+    reservedPaths: ["watch", "shorts", "playlist", "channel", "feed", "results"],
+    composeUrl: "https://studio.youtube.com/",
+  },
+  reddit: {
+    label: "Reddit",
+    hosts: ["reddit.com"],
+    reservedPaths: ["r", "comments", "gallery", "submit"],
+    composeUrl: "https://www.reddit.com/submit",
+  },
+  discord: {
+    label: "Discord",
+    hosts: ["discord.com", "discord.gg"],
+    reservedPaths: ["channels", "invite"],
+    composeUrl: "https://discord.com/app",
+  },
 };
 
 /**
@@ -133,12 +182,20 @@ export function accountInPostUrl(platform: string, postUrl: string): string | nu
     return null;
   }
   if (!rule.hosts.includes(url.hostname.toLowerCase().replace(/^www\./, ""))) return null;
-  const first = url.pathname
-    .split("/")
-    .filter((part) => part !== "")[0]
-    ?.toLowerCase();
-  if (!first || rule.reservedPaths.includes(first)) return null;
-  return first;
+  const parts = url.pathname.split("/").filter((part) => part !== "");
+  const first = parts[0]?.toLowerCase();
+  if (!first) return null;
+  // Instagram Story 链接格式为 /stories/<handle>/<storyId>/，第二段是账号名
+  if (platform === "instagram" && first === "stories") {
+    const storyHandle = parts[1]?.toLowerCase();
+    return storyHandle && !rule.reservedPaths.includes(storyHandle) ? storyHandle : null;
+  }
+  // Reddit 用户主页发帖 /user/<handle>/... 或 /u/<handle>/...
+  if (platform === "reddit" && (first === "user" || first === "u")) {
+    return parts[1]?.toLowerCase() ?? null;
+  }
+  if (rule.reservedPaths.includes(first)) return null;
+  return first.replace(/^@/, "");
 }
 
 const waiting: readonly TaskStatus[] = ["pending", "pending_manual"];

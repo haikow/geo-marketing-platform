@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { businessDayRange, businessDayWindow, formatInZone, resolvePeriodWindow, resolveZonedTime } from "./index.ts";
+import {
+  businessDayRange,
+  businessDayWindow,
+  formatInZone,
+  resolvePeriodWindow,
+  resolveZonedTime,
+} from "./index.ts";
 
 describe("当地时刻解析", () => {
   it("正常时刻唯一对应一个 UTC 时间", () => {
@@ -145,6 +151,20 @@ describe("多周期统计与环比同比窗口", () => {
     expect("error" in leap).toBe(false);
     if (!("error" in leap)) {
       expect(leap.yoy?.comparable).toBe(false);
+    }
+
+    // V4.11.6：运营总览自定义日期不允许晚于今天的结束日期，非法日历日一并拦截
+    const futureEnd = resolvePeriodWindow({ period: "custom", start: "2026-12-03", end: "2026-12-10" }, now);
+    expect("error" in futureEnd).toBe(true);
+
+    const badLeap = resolvePeriodWindow({ period: "custom", start: "2026-02-29", end: "2026-03-01" }, now);
+    expect("error" in badLeap).toBe(true);
+
+    const recent = resolvePeriodWindow({ period: "recent" }, now);
+    expect("error" in recent).toBe(false);
+    if (!("error" in recent)) {
+      expect(recent.startDay).toBe("2026-12-03");
+      expect(recent.endDay).toBe("2026-12-09");
     }
   });
 });

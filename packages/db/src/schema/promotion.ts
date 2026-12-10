@@ -1,5 +1,5 @@
-// App 推广（V4.11.5 全平台推广链接、Shlink 对接、双端分流与多源同步 + 保留 V4.10.4 落地页可选模式）。
-// 平台记录链路上真实发生的访问、跳转与 Shlink 同步访问；首次下载、完成安装以官方报表为准，两者不混算。
+// App 推广（V4.11.6 自研智能推广短链、全平台字典、双端分流与多源同步 + 保留 V4.10.4 落地页可选模式）。
+// 平台记录自研 /r 链路上真实发生的有效访问与商店分流跳转；首次下载、完成安装以官方报表为准，两者不混算。
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -47,7 +47,7 @@ export const promotionPlatformTable = pgTable(
 
 /**
  * 唯一主推广链接（PRD 3.5.5.1 #2/#6）：同一项目、App、活动、独立内容只对应一个主链接与 tracking_id，
- * 并由 Shlink 托管短链路径与动态设备/渠道重定向规则。
+ * 由应用自研第一方 /r/{slug} 路由承载全平台渠道标记与双端智能分流。
  */
 export const promotionMasterLinkTable = pgTable(
   "promotion_master_link",
@@ -65,12 +65,6 @@ export const promotionMasterLinkTable = pgTable(
     videoId: text("video_id"),
     entryType: promotionEntryEnum("entry_type").notNull().default("post"),
     activeVersionNo: integer("active_version_no").notNull().default(1),
-    /** Shlink 同步后的短码、域名和完整短链地址 */
-    shlinkShortCode: text("shlink_short_code"),
-    shlinkDomain: text("shlink_domain"),
-    shlinkShortUrl: text("shlink_short_url"),
-    shlinkSyncedAt: timestamp("shlink_synced_at", { withTimezone: true }),
-    shlinkSyncError: text("shlink_sync_error"),
     /** 发前双端试跳核验状态：pending_test / verified */
     verificationStatus: text("verification_status").notNull().default("pending_test"),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
@@ -196,7 +190,7 @@ export const promotionEventKindEnum = pgEnum("promotion_event_kind", [
 export const storePlatformEnum = pgEnum("store_platform", ["ios", "android"]);
 
 /**
- * 推广链路上的一次真实动作：智能短链有效访问（smart_visit，来自 Shlink 同步或自有 /r 路由）、
+ * 推广链路上的一次真实动作：自研智能短链有效访问（smart_visit，来自第一方 /r 路由）、
  * 落地页模式入口访问（entry_visit）、落地页到达（landing_arrival）、商店按钮点击（store_click）。
  */
 export const promotionEventTable = pgTable(
@@ -212,7 +206,7 @@ export const promotionEventTable = pgTable(
     kind: promotionEventKindEnum("kind").notNull(),
     /** 只有商店跳转分端：ios / android。用文字而不是枚举，去重键里要能补空串。 */
     platform: text("platform"),
-    /** 动作编号：跳转按按钮动作去重，到达按访问会话去重，入口/智能访问按事件或 Shlink 访问 ID 去重 */
+    /** 动作编号：跳转按按钮动作去重，到达按访问会话去重，入口/智能访问按动作键去重 */
     actionKey: text("action_key").notNull(),
     /** 页面生成的访问凭据或匿名会话键，用来单独统计去重会话 */
     sessionKey: text("session_key"),
@@ -230,7 +224,6 @@ export const promotionEventTable = pgTable(
     testFlag: boolean("test_flag").notNull().default(false),
     configVersion: integer("config_version"),
     collectorSource: text("collector_source").notNull().default("first_party"),
-    externalVisitId: text("external_visit_id"),
     geoCountry: text("geo_country"),
     geoCity: text("geo_city"),
     counted: boolean("counted").notNull().default(true),
@@ -243,9 +236,6 @@ export const promotionEventTable = pgTable(
     uniqueIndex("promotion_event_action_uq")
       .on(t.entryCode, t.kind, sql`coalesce(${t.platform}, '')`, t.actionKey)
       .where(sql`${t.counted} = true`),
-    uniqueIndex("promotion_event_ext_visit_uq")
-      .on(t.externalVisitId)
-      .where(sql`${t.externalVisitId} is not null`),
     index("promotion_event_entry_idx").on(t.entryCode, t.kind, t.occurredAt),
     index("promotion_event_source_idx").on(t.sourceCode, t.occurredAt),
   ],

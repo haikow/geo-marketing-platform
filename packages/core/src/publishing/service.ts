@@ -10,6 +10,9 @@ import {
   contentTable,
   contentVersionTable,
   type Db,
+  promotionBindingTable,
+  promotionMasterLinkTable,
+  promotionMasterLinkVersionTable,
   publishPlanTable,
   publishTaskTable,
   receiptTable,
@@ -17,21 +20,31 @@ import {
   taskEventTable,
 } from "@geo-platform/db";
 import {
+  type AppPromotionConfig,
+  type ApprovalStatus,
+  appPromotionConfigInput,
+  businessDayRange,
   correctReceiptInput,
   DomainError,
   formatCode,
+  type IosFallbackMode,
   isDomainError,
   type ListTasksQuery,
   listTasksQuery,
   operateTaskInput,
+  type PromotionEntryType,
+  type PromotionMode,
   type PublishMode,
+  type PublishPlacement,
   type SourceType,
   type TaskStatus,
+  type TrafficType,
 } from "@geo-platform/shared";
-import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, type SQL, sql } from "drizzle-orm";
 import { type Actor, assertOwned, requireScope } from "../actor.ts";
 import { writeAudit } from "../audit.ts";
 import { assertAssetsUsable, type ContentAssetView, loadVersionAssets } from "../content/service.ts";
+import { resolveMasterUrl } from "../promotion/master-links.ts";
 import { applyTaskEvent } from "../tasks.ts";
 import { isUniqueViolation, parseInput } from "../validate.ts";
 import { assertReceiptAccount, assertReceiptTime, normalizePostUrl, receiptRejected } from "./receipts.ts";
@@ -44,6 +57,19 @@ export interface PublishTaskEventView {
   reason: string;
   actorVia: string;
   createdAt: Date;
+}
+
+export interface TaskPromotionSummary {
+  bindingId: string;
+  entryType: PromotionEntryType;
+  trackingId: string;
+  mode: PromotionMode;
+  masterLinkId: string | null;
+  promotionCode: string | null;
+  masterUrl: string | null;
+  derivedUrl: string | null;
+  configVersion: number | null;
+  iosFallbackMode: IosFallbackMode;
 }
 
 export interface PublishTaskSummary {
@@ -59,6 +85,13 @@ export interface PublishTaskSummary {
   sourceType: SourceType;
   status: TaskStatus;
   publishMode: PublishMode;
+  placement: PublishPlacement;
+  trafficType: TrafficType;
+  storySemiAuto: boolean;
+  approvalStatus: ApprovalStatus;
+  approvalNote: string;
+  approvedBy: string | null;
+  approvedAt: Date | null;
   /** 发布账号所在地的日期与时间；立即办理为空 */
   localDate: string | null;
   localTime: string | null;
@@ -74,13 +107,16 @@ export interface PublishTaskSummary {
   finishedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-  account: { platform: string; handle: string; displayName: string };
-  receipt: { postUrl: string; actualAt: Date } | null;
+  account: { id: string; platform: string; handle: string; displayName: string };
+  receipt: { postUrl: string; postId: string | null; actualAt: Date } | null;
+  /** 确认发布那一刻锁定的推广主链接与本平台专属派生地址 */
+  promotion: TaskPromotionSummary | null;
 }
 
 export interface ReceiptView {
   id: string;
   postUrl: string;
+  postId: string | null;
   actualAt: Date;
   status: "valid" | "corrected" | "void";
   /** 更正或撤销时填写的原因 */
@@ -129,6 +165,13 @@ interface SummaryRow {
   sourceType: SourceType;
   status: TaskStatus;
   publishMode: PublishMode;
+  placement: string;
+  trafficType: string;
+  storySemiAuto: boolean;
+  approvalStatus: string;
+  approvalNote: string;
+  approvedBy: string | null;
+  approvedAt: Date | null;
   localDate: string | null;
   localTime: string | null;
   timezone: string;
@@ -144,6 +187,9 @@ interface SummaryRow {
   createdAt: Date;
   updatedAt: Date;
   supersedesTaskId: string | null;
+  promotionBindingId: string | null;
+  masterLinkVersionId: string | null;
+  accountId: string;
   platform: string;
   handle: string;
   displayName: string;
@@ -172,6 +218,13 @@ const summaryColumns = {
   sourceType: contentTable.sourceType,
   status: publishTaskTable.status,
   publishMode: publishTaskTable.publishMode,
+  placement: publishTaskTable.placement,
+  trafficType: publishTaskTable.trafficType,
+  storySemiAuto: publishTaskTable.storySemiAuto,
+  approvalStatus: publishTaskTable.approvalStatus,
+  approvalNote: publishTaskTable.approvalNote,
+  approvedBy: publishTaskTable.approvedBy,
+  approvedAt: publishTaskTable.approvedAt,
   localDate: publishPlanTable.localDate,
   localTime: publishPlanTable.localTime,
   timezone: publishPlanTable.timezone,
@@ -186,6 +239,9 @@ const summaryColumns = {
   createdAt: publishTaskTable.createdAt,
   updatedAt: publishTaskTable.updatedAt,
   supersedesTaskId: publishTaskTable.supersedesTaskId,
+  promotionBindingId: publishTaskTable.promotionBindingId,
+  masterLinkVersionId: publishTaskTable.masterLinkVersionId,
+  accountId: publishTaskTable.accountId,
   platform: channelAccountTable.platform,
   handle: channelAccountTable.handle,
   displayName: channelAccountTable.displayName,
@@ -216,6 +272,7 @@ async function toSummaries(db: Db, rows: SummaryRow[]): Promise<PublishTaskSumma
           .select({
             taskId: receiptTable.taskId,
             postUrl: receiptTable.postUrl,
+            postId: receiptTable.postId,
             actualAt: receiptTable.actualAt,
           })
           .from(receiptTable)
@@ -224,11 +281,82 @@ async function toSummaries(db: Db, rows: SummaryRow[]): Promise<PublishTaskSumma
   // 一个任务最多一条有效回执；万一出现多条，取最近的一条。
   const receiptByTask = new Map(receipts.map((receipt) => [receipt.taskId, receipt]));
 
+  const bindingIds = [
+    ...new Set(rows.map((r) => r.promotionBindingId).filter((id): id is string => id !== null)),
+  ];
+  const bindings =
+    bindingIds.length > 0
+      ? await db.select().from(promotionBindingTable).where(inArray(promotionBindingTable.id, bindingIds))
+      : [];
+  const bindingById = new Map(bindings.map((b) => [b.id, b]));
+
+  const masterLinkIds = [
+    ...new Set(bindings.map((b) => b.masterLinkId).filter((id): id is string => id !== null)),
+  ];
+  const [masterLinks, masterVersions] = await Promise.all([
+    masterLinkIds.length > 0
+      ? db.select().from(promotionMasterLinkTable).where(inArray(promotionMasterLinkTable.id, masterLinkIds))
+      : Promise.resolve([]),
+    masterLinkIds.length > 0
+      ? db
+          .select()
+          .from(promotionMasterLinkVersionTable)
+          .where(inArray(promotionMasterLinkVersionTable.masterLinkId, masterLinkIds))
+      : Promise.resolve([]),
+  ]);
+  const linkById = new Map(masterLinks.map((m) => [m.id, m]));
+  const versionById = new Map(masterVersions.map((v) => [v.id, v]));
+
   return rows.map((row) => {
     const receipt = receiptByTask.get(row.id);
+    const code = formatCode(taskCode, row.serial);
+    let promotion: TaskPromotionSummary | null = null;
+    if (row.promotionBindingId) {
+      const binding = bindingById.get(row.promotionBindingId);
+      if (binding) {
+        const rawCfg = (binding.config ?? {}) as Record<string, unknown>;
+        const parsedCfg = appPromotionConfigInput.safeParse(binding.config);
+        const appCfg: AppPromotionConfig | null = parsedCfg.success ? parsedCfg.data : null;
+        const mode: PromotionMode =
+          rawCfg.promotionMode === "direct" || rawCfg.promotionMode === "landing"
+            ? rawCfg.promotionMode
+            : binding.masterLinkId
+              ? "direct"
+              : "landing";
+        const link = binding.masterLinkId ? linkById.get(binding.masterLinkId) : undefined;
+        const verId = row.masterLinkVersionId ?? binding.masterLinkVersionId;
+        const ver =
+          (verId ? versionById.get(verId) : undefined) ??
+          (link
+            ? masterVersions.find((v) => v.masterLinkId === link.id && v.versionNo === link.activeVersionNo)
+            : undefined);
+        const masterUrl = link ? resolveMasterUrl(link, appCfg) : null;
+        let derivedUrl: string | null = null;
+        if (masterUrl) {
+          const u = new URL(masterUrl);
+          u.searchParams.set("src", row.platform.toLowerCase());
+          u.searchParams.set("pub", code);
+          derivedUrl = u.toString();
+        }
+        promotion = {
+          bindingId: binding.id,
+          entryType: binding.entryType,
+          trackingId: link?.trackingId ?? binding.entryCode,
+          mode,
+          masterLinkId: link?.id ?? null,
+          promotionCode: link?.promotionCode ?? null,
+          masterUrl,
+          derivedUrl,
+          configVersion: ver?.versionNo ?? link?.activeVersionNo ?? null,
+          iosFallbackMode:
+            ver?.iosFallbackMode === "plain_store_clicks_only" ? "plain_store_clicks_only" : "campaign",
+        };
+      }
+    }
+
     return {
       id: row.id,
-      code: formatCode(taskCode, row.serial),
+      code,
       contentId: row.contentId,
       contentCode: formatCode("CT", row.contentSerial),
       versionId: row.versionId,
@@ -238,6 +366,13 @@ async function toSummaries(db: Db, rows: SummaryRow[]): Promise<PublishTaskSumma
       sourceType: row.sourceType,
       status: row.status,
       publishMode: row.publishMode,
+      placement: (row.placement as PublishPlacement) || "feed",
+      trafficType: (row.trafficType as TrafficType) || "organic",
+      storySemiAuto: row.storySemiAuto,
+      approvalStatus: (row.approvalStatus as ApprovalStatus) || "approved",
+      approvalNote: row.approvalNote,
+      approvedBy: row.approvedBy,
+      approvedAt: row.approvedAt,
       localDate: row.localDate,
       localTime: row.localTime,
       timezone: row.timezone,
@@ -251,13 +386,25 @@ async function toSummaries(db: Db, rows: SummaryRow[]): Promise<PublishTaskSumma
       finishedAt: row.finishedAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
-      account: { platform: row.platform, handle: row.handle, displayName: row.displayName },
-      receipt: receipt ? { postUrl: receipt.postUrl, actualAt: receipt.actualAt } : null,
+      account: {
+        id: row.accountId,
+        platform: row.platform,
+        handle: row.handle,
+        displayName: row.displayName,
+      },
+      receipt: receipt
+        ? { postUrl: receipt.postUrl, postId: receipt.postId, actualAt: receipt.actualAt }
+        : null,
+      promotion,
     };
   });
 }
 
-/** 本人的发布任务。只返回负责人本人的数据，越权 ID 一律查不到。 */
+/**
+ * 本人的发布任务。只返回负责人本人的数据，越权 ID 一律查不到。
+ * V4.11.6 支持按自定义日期（上海自然日，已发布取有效回执 actualAt，未发布取 scheduledAt，支持未来计划日期）、
+ * 任务状态与发布平台独立筛选。
+ */
 export async function listPublishTasks(
   db: Db,
   actor: Actor,
@@ -265,11 +412,31 @@ export async function listPublishTasks(
 ): Promise<{ items: PublishTaskSummary[]; nextCursor: number | null }> {
   requireScope(actor, "publish:confirm");
   const input = parseInput(listTasksQuery, raw);
+  const startBound = input.startDate ? businessDayRange(input.startDate)?.start : undefined;
+  const endBound = input.endDate ? businessDayRange(input.endDate)?.end : undefined;
+
+  const applicableAtSql = sql<Date | null>`(
+    case
+      when ${publishTaskTable.status} = 'succeeded' then (
+        select r.actual_at
+        from receipt r
+        where r.task_id = ${publishTaskTable.id} and r.status = 'valid'
+        order by r.actual_at desc
+        limit 1
+      )
+      else ${publishTaskTable.scheduledAt}
+    end
+  )`;
+
   const rows = await summaryQuery(
     db,
     and(
       eq(contentTable.ownerId, actor.userId),
       input.tab ? inArray(publishTaskTable.status, [...TAB_STATUSES[input.tab]]) : undefined,
+      input.status ? eq(publishTaskTable.status, input.status) : undefined,
+      input.platform ? sql`lower(${channelAccountTable.platform}) = ${input.platform}` : undefined,
+      startBound ? sql`${applicableAtSql} >= ${startBound}` : undefined,
+      endBound ? sql`${applicableAtSql} < ${endBound}` : undefined,
       input.contentId ? eq(publishTaskTable.contentId, input.contentId) : undefined,
       input.cursor ? lt(publishTaskTable.serial, input.cursor) : undefined,
     ),
@@ -332,6 +499,7 @@ export async function getPublishTask(db: Db, actor: Actor, taskId: string): Prom
     .select({
       id: receiptTable.id,
       postUrl: receiptTable.postUrl,
+      postId: receiptTable.postId,
       actualAt: receiptTable.actualAt,
       status: receiptTable.status,
       reason: receiptTable.reason,
@@ -379,6 +547,7 @@ export async function getPublishTask(db: Db, actor: Actor, taskId: string): Prom
       return {
         id: receipt.id,
         postUrl: receipt.postUrl,
+        postId: receipt.postId,
         actualAt: receipt.actualAt,
         status: receipt.status,
         reason: receipt.reason,
@@ -439,23 +608,48 @@ export async function operateTask(
 
     switch (input.action) {
       case "start":
+        if (task.approvalStatus !== "approved") {
+          throw new DomainError("CONFLICT", "该发布目标尚未通过人工审批，请先完成审批核验");
+        }
         await applyTaskEvent(tx, { taskId, event: "start_manual", actor });
         break;
       case "record_receipt": {
+        if (task.approvalStatus !== "approved") {
+          throw new DomainError("CONFLICT", "该发布目标尚未通过人工审批，请先完成审批核验");
+        }
         const actualAt = new Date(input.actualAt);
         assertReceiptTime(actualAt, task.createdAt, now);
-        const postUrl = normalizePostUrl(input.postUrl);
-        const account = await accountIdentity(tx, task.accountId);
-        assertReceiptAccount(account.platform, account.handle, postUrl);
+        const rawUrl = input.postUrl.trim();
+        const trimmedPostId = input.postId?.trim() || null;
+        let postUrl = "";
+        let dedupKey = "";
+        if (!rawUrl) {
+          if (task.placement !== "story") {
+            throw new DomainError("VALIDATION", "非 Story 版位必须提供有效的原帖 HTTPS 链接");
+          }
+          if (!trimmedPostId || !input.reason.trim()) {
+            throw new DomainError(
+              "VALIDATION",
+              "Story 到期无公开链接时，必须填写唯一证据键（Story ID）与真实发布证据说明",
+            );
+          }
+          dedupKey = `story:${trimmedPostId}`;
+        } else {
+          postUrl = normalizePostUrl(rawUrl);
+          const account = await accountIdentity(tx, task.accountId);
+          assertReceiptAccount(account.platform, account.handle, postUrl);
+          dedupKey = trimmedPostId ?? postUrl;
+        }
         try {
           await tx.insert(receiptTable).values({
             taskId: task.id,
             accountId: task.accountId,
-            postId: input.postId ?? null,
+            postId: trimmedPostId,
             postUrl,
-            dedupKey: input.postId ?? postUrl,
+            dedupKey,
             actualAt,
             operatorId: actor.userId,
+            reason: input.reason,
           });
         } catch (error) {
           if (isUniqueViolation(error)) throw receiptRejected("duplicate");
@@ -474,6 +668,76 @@ export async function operateTask(
         });
         break;
       }
+      case "approve": {
+        if (task.status !== "paused" || task.startedAt !== null) {
+          throw new DomainError("INVALID_TRANSITION", "只有尚未执行且处于待审批/暂停状态的目标可以办理审批");
+        }
+        await assertResumable(tx, actor, task.versionId, task.publishMode, task.accountId);
+        await tx
+          .update(publishTaskTable)
+          .set({
+            approvalStatus: "approved",
+            approvalNote: input.note,
+            approvedBy: actor.userId,
+            approvedAt: now,
+          })
+          .where(eq(publishTaskTable.id, task.id));
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "resume",
+          evidence: { neverStartedOrConfirmedNotPublished: true, precheckPassed: true },
+          actor,
+          reason: `审批通过：${input.note}`,
+        });
+        notice = "人工审批已通过，任务已进入待发布排期。";
+        break;
+      }
+      case "reject_approval": {
+        if (
+          task.startedAt !== null ||
+          (task.status !== "paused" && task.status !== "pending" && task.status !== "pending_manual")
+        ) {
+          throw new DomainError("INVALID_TRANSITION", "已开始执行或已结束的任务不能退回审批");
+        }
+        const rejectReason = `审批退回：${input.note}`;
+        if (task.status !== "paused") {
+          await applyTaskEvent(tx, { taskId, event: "pause", actor, reason: rejectReason });
+        } else {
+          await tx
+            .update(publishTaskTable)
+            .set({ pauseReason: rejectReason })
+            .where(eq(publishTaskTable.id, task.id));
+          await tx.insert(taskEventTable).values({
+            taskId: task.id,
+            fromStatus: "paused",
+            toStatus: "paused",
+            event: "pause",
+            actorId: actor.userId,
+            actorVia: actor.via,
+            reason: rejectReason,
+          });
+          await writeAudit(tx, {
+            actor,
+            objectType: "publish_task",
+            objectId: task.id,
+            action: "task.reject_approval",
+            fromStatus: "paused",
+            toStatus: "paused",
+            reason: rejectReason,
+          });
+        }
+        await tx
+          .update(publishTaskTable)
+          .set({
+            approvalStatus: "rejected",
+            approvalNote: input.note,
+            approvedBy: null,
+            approvedAt: null,
+          })
+          .where(eq(publishTaskTable.id, task.id));
+        notice = "该目标已退回审批，修改或重新核验前不会执行发布。";
+        break;
+      }
       case "not_published":
         await applyTaskEvent(tx, {
           taskId,
@@ -490,7 +754,10 @@ export async function operateTask(
         await applyTaskEvent(tx, { taskId, event: "cancel", actor, reason: input.reason });
         break;
       case "resume":
-        await assertResumable(tx, actor, task.versionId, task.publishMode);
+        await assertResumable(tx, actor, task.versionId, task.publishMode, task.accountId);
+        if (task.approvalStatus !== "approved") {
+          throw new DomainError("CONFLICT", "该发布目标尚未通过人工审批（或需重新审批），请先完成审批核验");
+        }
         await applyTaskEvent(tx, {
           taskId,
           event: "resume",
@@ -509,7 +776,7 @@ export async function operateTask(
         }
         // 到期后先做发布前复查，和自动派发前的检查一致：不通过就转为暂停待复核，不自动补发。
         try {
-          await assertResumable(tx, actor, task.versionId, task.publishMode);
+          await assertResumable(tx, actor, task.versionId, task.publishMode, task.accountId);
         } catch (error) {
           if (!isDomainError(error)) throw error;
           // 复查的报错本身已经写明“复查未通过：原因”。
@@ -564,18 +831,33 @@ export async function correctReceipt(
     if (input.kind === "link_or_time") {
       const actualAt = new Date(input.actualAt);
       assertReceiptTime(actualAt, task.createdAt, now);
-      const postUrl = normalizePostUrl(input.postUrl);
-      const account = await accountIdentity(tx, task.accountId);
-      assertReceiptAccount(account.platform, account.handle, postUrl);
+      const rawUrl = input.postUrl.trim();
+      const trimmedPostId = input.postId?.trim() || null;
+      let postUrl = "";
+      let dedupKey = "";
+      if (!rawUrl) {
+        if (task.placement !== "story") {
+          throw new DomainError("VALIDATION", "非 Story 版位必须提供有效的原帖 HTTPS 链接");
+        }
+        if (!trimmedPostId) {
+          throw new DomainError("VALIDATION", "Story 到期无公开链接时，必须填写唯一证据键（Story ID）");
+        }
+        dedupKey = `story:${trimmedPostId}`;
+      } else {
+        postUrl = normalizePostUrl(rawUrl);
+        const account = await accountIdentity(tx, task.accountId);
+        assertReceiptAccount(account.platform, account.handle, postUrl);
+        dedupKey = trimmedPostId ?? postUrl;
+      }
       // 先让旧回执让出唯一键，再写新回执：同一个任务自始至终只有一条有效成功回执。
       await tx.update(receiptTable).set({ status: "corrected" }).where(eq(receiptTable.id, current.id));
       try {
         await tx.insert(receiptTable).values({
           taskId: task.id,
           accountId: task.accountId,
-          postId: input.postId ?? null,
+          postId: trimmedPostId,
           postUrl,
-          dedupKey: input.postId ?? postUrl,
+          dedupKey,
           actualAt,
           operatorId: actor.userId,
           correctionOfId: current.id,
@@ -635,6 +917,7 @@ async function assertResumable(
   actor: Actor,
   versionId: string,
   publishMode: PublishMode,
+  accountId: string,
 ): Promise<void> {
   const [version] = await tx
     .select({ contentId: contentVersionTable.contentId })
@@ -650,6 +933,7 @@ async function assertResumable(
   const [account] = await tx
     .select({ manualEnabled: channelAccountTable.manualEnabled, apiStatus: channelAccountTable.apiStatus })
     .from(channelAccountTable)
+    .where(eq(channelAccountTable.id, accountId))
     .limit(1);
   if (!account) throw new DomainError("INVALID_TRANSITION", "复查未通过：发布账号未配置");
   if (publishMode === "api" ? account.apiStatus !== "admitted" : !account.manualEnabled) {

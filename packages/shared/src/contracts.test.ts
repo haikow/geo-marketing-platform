@@ -2,10 +2,12 @@
 import { describe, expect, it } from "vitest";
 import {
   createPromotionPlatformInput,
+  importStoreReportsCsvInput,
+  listTasksQuery,
   llmSettingsInput,
   llmTestInput,
+  promotionOverviewQuery,
   saveExternalMetricInput,
-  shlinkSettingsInput,
   sourceCodeSchema,
 } from "./contracts.ts";
 
@@ -44,13 +46,7 @@ describe("模型接入配置", () => {
   });
 });
 
-describe("Shlink 与全平台推广契约", () => {
-  it("Shlink 配置保存至少改一项，允许清空 baseUrl 和 apiKey", () => {
-    expect(shlinkSettingsInput.safeParse({}).success).toBe(false);
-    expect(shlinkSettingsInput.safeParse({ baseUrl: "", apiKey: "" }).success).toBe(true);
-    expect(shlinkSettingsInput.safeParse({ baseUrl: "ftp://shlink.local" }).success).toBe(false);
-  });
-
+describe("全平台推广契约", () => {
   it("渠道标识自动去空格转小写并拦截保留字及非法字符", () => {
     expect(sourceCodeSchema.parse("  Partner_Demo  ")).toBe("partner_demo");
     expect(sourceCodeSchema.safeParse("all").success).toBe(false);
@@ -87,6 +83,35 @@ describe("Shlink 与全平台推广契约", () => {
         windowEnd: "2026-12-07",
         currency: "usd",
         spend: 120,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("V4.11.6 发布任务筛选支持未来计划日期，拦截非法日历日和倒置范围", () => {
+    expect(
+      listTasksQuery.safeParse({
+        startDate: "2030-06-01",
+        endDate: "2030-06-15",
+        status: "pending_manual",
+        platform: "Instagram",
+      }),
+    ).toMatchObject({
+      success: true,
+      data: {
+        startDate: "2030-06-01",
+        endDate: "2030-06-15",
+        status: "pending_manual",
+        platform: "instagram",
+      },
+    });
+    expect(listTasksQuery.safeParse({ startDate: "2026-02-30", endDate: "2026-03-01" }).success).toBe(false);
+    expect(listTasksQuery.safeParse({ startDate: "2026-12-10", endDate: "2026-12-09" }).success).toBe(false);
+    expect(promotionOverviewQuery.safeParse({ start: "2026-02-29", end: "2026-03-01" }).success).toBe(false);
+    expect(
+      importStoreReportsCsvInput.safeParse({
+        requestId: "6f1c2c1e-3f3a-4a8c-9a61-0d2f5f6b7c01",
+        csv: "store,app,campaign\nios,gutta,grad",
+        note: "核验导入",
       }).success,
     ).toBe(true);
   });

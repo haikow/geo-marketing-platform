@@ -4,10 +4,17 @@
 // 加上两端的官方结果和分段验收。跳转段看平台自己的记录，下载归因看官方报表，两者不混算、不相除。
 
 import type { PromotionCampaignView, PromotionEventView, PromotionFunnelView } from "@geo-platform/core";
-import { INTEGRATION_STATUS_LABELS, PROMOTION_ENTRY_LABELS, TASK_STATUS_LABELS } from "@geo-platform/shared";
+import {
+  INTEGRATION_STATUS_LABELS,
+  IOS_FALLBACK_MODE_LABELS,
+  PROMOTION_ENTRY_LABELS,
+  PROMOTION_MODE_LABELS,
+  TASK_STATUS_LABELS,
+} from "@geo-platform/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Panel } from "@/components/app/panel";
 import { ClickLogDialog } from "@/components/app/promotion-log-dialogs";
@@ -56,15 +63,29 @@ export function PromotionFunnel({ funnel, campaign, events }: PromotionFunnelPro
     ? `从 ${campaign.task.code} 查看 · 共用主页入口 ${entryCode} · 统计窗口：${window.day}（上海时间）`
     : `${funnel.task.code} · ${sharedTask ? "共用主页入口" : "独立入口"} ${entryCode} · 统计窗口：${window.day}（上海时间）`;
 
+  const isDirectMode = !campaignView && funnel.mode === "direct";
   const acceptanceTitle = `${acceptance.jump === "verified" ? "跳转段已验收" : "跳转段待验收"} · ${
     acceptance.downloads === "verified" ? "双店商店数据已核验" : "下载归因待验"
   }`;
-  const lineOf11a =
-    acceptance.jump === "verified"
+  const lineOf11a = isDirectMode
+    ? acceptance.jump === "verified"
+      ? "11A：自研智能短链有效访问 → 按设备 OS 自动 302 分流至官方商店活动地址，链路已打通。"
+      : "11A：尚未出现真实智能短链有效访问与商店分流记录，暂不能验收。"
+    : acceptance.jump === "verified"
       ? campaignView
         ? "11A：共用主页入口 → 落地页访问 → App Store / Google Play 跳转，链路已打通。"
         : "11A：同一真实帖 → 落地页访问 → App Store / Google Play 跳转，链路已打通。"
       : "11A：链路上还没有同时出现落地页到达和商店跳转，暂不能验收。";
+
+  async function copyTaskDerivedLink() {
+    if (!funnel.masterLink?.derivedUrl) return;
+    try {
+      await navigator.clipboard.writeText(funnel.masterLink.derivedUrl);
+    } catch {
+      // fallback ignored
+    }
+    toast.success("已复制本任务锁定的专属推广链接");
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -145,17 +166,48 @@ export function PromotionFunnel({ funnel, campaign, events }: PromotionFunnelPro
 
       <Panel title="推广链路">
         <div className="flex flex-col gap-2">
-          <p className="text-xl font-bold text-[#17233D]">
-            推广入口访问 {data.entryVisits} 次 → 落地页实际到达 {figures.arrivals} 次 → 平台商店跳转{" "}
-            {totalClicks} 次
-          </p>
-          <p>
-            默认有效次数；同一按钮动作重试只计一次，前端诊断不重复累计。去重会话另列：{data.uniqueSessions}{" "}
-            次。
-          </p>
-          <p className="text-muted-foreground">
-            落地页需真实上报到达；商店跳转由平台专用地址记录，跨口径转化率暂显示 —。
-          </p>
+          {isDirectMode ? (
+            <>
+              <p className="text-xl font-bold text-[#17233D]">
+                自研智能短链有效访问 {funnel.smartVisits} 次（iOS {funnel.osBreakdown.ios} / Android{" "}
+                {funnel.osBreakdown.android} / 其他 {funnel.osBreakdown.other}）→ 官方商店分流 {totalClicks}{" "}
+                次
+              </p>
+              {funnel.masterLink ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <code className="rounded bg-[#F2F7FF] px-2 py-1 font-mono break-all text-[#0F3D7A]">
+                    {funnel.masterLink.derivedUrl}
+                  </code>
+                  <Button size="sm" variant="outline" onClick={() => void copyTaskDerivedLink()}>
+                    复制专属链接
+                  </Button>
+                  <span className="text-muted-foreground">
+                    {funnel.masterLink.promotionCode} · 配置 v{funnel.masterLink.configVersion} ·{" "}
+                    {PROMOTION_MODE_LABELS[funnel.mode]} ·{" "}
+                    {IOS_FALLBACK_MODE_LABELS[funnel.masterLink.iosFallbackMode]}
+                  </span>
+                </div>
+              ) : null}
+              <p className="text-muted-foreground">
+                直跳模式下不经过落地页到达与下载按钮；机器人与 test=1 试跳流量自动排除，跨口径转化率固定显示
+                —。
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-xl font-bold text-[#17233D]">
+                推广入口访问 {data.entryVisits} 次 → 落地页实际到达 {figures.arrivals} 次 → 平台商店跳转{" "}
+                {totalClicks} 次
+              </p>
+              <p>
+                默认有效次数；同一按钮动作重试只计一次，前端诊断不重复累计。去重会话另列：
+                {data.uniqueSessions} 次。
+              </p>
+              <p className="text-muted-foreground">
+                落地页需真实上报到达；商店跳转由平台专用地址记录，跨口径转化率暂显示 —。
+              </p>
+            </>
+          )}
         </div>
       </Panel>
 

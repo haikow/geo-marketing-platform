@@ -38,6 +38,7 @@ import { refreshContentDisplay } from "./display.ts";
 
 export interface ContentAssetView {
   id: string;
+  kind?: string;
   url: string;
   mimeType: string;
   licenseSource: string;
@@ -189,6 +190,7 @@ export async function loadVersionAssets(tx: Tx, versionId: string): Promise<Cont
   return tx
     .select({
       id: assetTable.id,
+      kind: assetTable.kind,
       url: assetTable.url,
       mimeType: assetTable.mimeType,
       licenseSource: assetTable.licenseSource,

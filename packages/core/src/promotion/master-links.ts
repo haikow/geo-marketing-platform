@@ -1,9 +1,10 @@
-// 主推广链接、全平台字典、渠道级官方目标、发前试跳核验、/r 智能分流与 Shlink 访问同步（PRD 3.5.5）。
+// 主推广链接、全平台字典、渠道级官方目标、发前试跳核验与第一方 /r 智能分流（PRD 3.5.5）。
 
 import { randomUUID } from "node:crypto";
 import { authConfig } from "@geo-platform/config";
 import {
   appSettingTable,
+  channelAccountTable,
   contentTable,
   type Db,
   promotionBindingTable,
@@ -14,7 +15,9 @@ import {
   promotionPlatformTable,
   promotionSyncStateTable,
   publishTaskTable,
+  receiptTable,
   type Tx,
+  taskEventTable,
 } from "@geo-platform/db";
 import {
   type AppPromotionConfig,
@@ -24,16 +27,16 @@ import {
   createPromotionPlatformInput,
   DEFAULT_ALLOWED_STORE_HOSTS,
   DomainError,
+  dualStoreChoiceInput,
   ensureMasterLinkInput,
   formatCode,
   type IosFallbackMode,
-  syncShlinkVisitsInput,
   updateMasterLinkTargetsInput,
   updatePromotionPlatformInput,
   upsertChannelTargetInput,
   verifyMasterLinkInput,
 } from "@geo-platform/shared";
-import { and, asc, desc, eq, inArray, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
 import { type Actor, assertOwned, requireScope } from "../actor.ts";
 import { writeAudit } from "../audit.ts";
 import { SETTING_KEYS } from "../catalog.ts";
@@ -49,13 +52,6 @@ import {
   extractRefererHost,
   isSafeStoreUrl,
 } from "./redirect.ts";
-import {
-  resolvePublicShortLinkBase,
-  type ShlinkRedirectRuleInput,
-  type ShlinkResolvedConfig,
-  type ShortLinkProvider,
-} from "./shlink.ts";
-import { resolveShlinkConfig } from "./shlink-settings.ts";
 
 /** PRD 3.5.5.1 #3 预置的推广平台字典（不依赖任何平台 OAuth 或原生 API）。 */
 export const BUILTIN_PLATFORMS = [
@@ -115,10 +111,6 @@ export interface MasterLinkView {
   entryType: "post" | "shared_home";
   /** 内部主链接（页面仅管理，不提供无尾缀正式分发复制入口） */
   masterUrl: string;
-  shlinkShortCode: string | null;
-  shlinkShortUrl: string | null;
-  shlinkSyncedAt: Date | null;
-  shlinkSyncError: string | null;
   verificationStatus: "pending_test" | "verified";
   verifiedAt: Date | null;
   verificationNote: string;
@@ -128,15 +120,6 @@ export interface MasterLinkView {
   /** 所有已启用平台的带 ?src= 专属推广地址 */
   derivedLinks: DerivedPlatformLink[];
   createdAt: Date;
-}
-
-export interface ShlinkSyncResult {
-  status: "verified" | "not_connected" | "failed";
-  linksProcessed: number;
-  syncedVisits: number;
-  skippedDuplicates: number;
-  botFiltered: number;
-  message: string;
 }
 
 export interface PromotionMappingRow {
@@ -158,8 +141,6 @@ export interface PromotionMappingRow {
   iosAttributionScope: AttributionScope;
   androidAttributionScope: string;
   verificationStatus: string;
-  shlinkShortCode: string | null;
-  shlinkShortUrl: string | null;
   platformSourceCode: string;
   platformDisplayName: string;
   platformEnabled: boolean;
@@ -182,6 +163,21 @@ function webOriginFallback(): string {
   } catch {
     return "http://localhost:3000";
   }
+}
+
+/**
+ * 解析自研第一方短链主地址：优先取 App 推广配置中的自有短链域名（/r/<slug>），
+ * 未配置自有短域名时回退到站点地址 /r/<slug>。
+ */
+export function resolveMasterUrl(link: { slug: string }, appConfig: AppPromotionConfig | null): string {
+  const rawDomain = appConfig?.shortLinkDomain?.trim();
+  if (rawDomain) {
+    const normalized = /^https?:\/\//i.test(rawDomain)
+      ? rawDomain.replace(/\/+$/, "")
+      : `https://${rawDomain.replace(/\/+$/, "")}`;
+    return `${normalized}/r/${link.slug}`;
+  }
+  return `${webOriginFallback()}/r/${link.slug}`;
 }
 
 export function allowedHostsFromConfig(config: AppPromotionConfig | null): string[] {
@@ -361,132 +357,6 @@ export async function updatePromotionPlatform(
   });
 }
 
-/** 构造同步到 Shlink 的动态重定向规则：渠道+设备优先，其次默认 iOS/Android 设备分流。 */
-export function buildShlinkRedirectRules(
-  version: { iosStoreUrl: string | null; androidStoreUrl: string | null },
-  channelTargets: readonly ChannelTargetView[],
-  allowedHosts: readonly string[],
-): ShlinkRedirectRuleInput[] {
-  const rules: ShlinkRedirectRuleInput[] = [];
-  for (const ch of channelTargets) {
-    if (!ch.verified) continue;
-    if (isSafeStoreUrl(ch.iosUrl, allowedHosts)) {
-      rules.push({
-        longUrl: ch.iosUrl,
-        conditions: [
-          { type: "query-param", matchKey: "src", matchValue: ch.sourceCode },
-          { type: "device", matchValue: "ios", matchKey: null },
-        ],
-      });
-    }
-    if (isSafeStoreUrl(ch.androidUrl, allowedHosts)) {
-      rules.push({
-        longUrl: ch.androidUrl,
-        conditions: [
-          { type: "query-param", matchKey: "src", matchValue: ch.sourceCode },
-          { type: "device", matchValue: "android", matchKey: null },
-        ],
-      });
-    }
-  }
-  if (isSafeStoreUrl(version.iosStoreUrl, allowedHosts)) {
-    rules.push({
-      longUrl: version.iosStoreUrl,
-      conditions: [{ type: "device", matchValue: "ios", matchKey: null }],
-    });
-  }
-  if (isSafeStoreUrl(version.androidStoreUrl, allowedHosts)) {
-    rules.push({
-      longUrl: version.androidStoreUrl,
-      conditions: [{ type: "device", matchValue: "android", matchKey: null }],
-    });
-  }
-  return rules;
-}
-
-/** 把主链接及动态设备/渠道分流规则推送到 Shlink（失败只记录状态，不阻断本地保存与直跳兜底）。 */
-async function pushMasterLinkToShlink(
-  db: Db,
-  provider: ShortLinkProvider,
-  masterLinkId: string,
-  allowedHosts: readonly string[],
-): Promise<void> {
-  const loaded = await db.transaction(async (tx) => {
-    const shlinkCfg = await resolveShlinkConfig(tx);
-    const [link] = await tx
-      .select()
-      .from(promotionMasterLinkTable)
-      .where(eq(promotionMasterLinkTable.id, masterLinkId))
-      .limit(1);
-    if (!link) return null;
-    const [version] = await tx
-      .select()
-      .from(promotionMasterLinkVersionTable)
-      .where(
-        and(
-          eq(promotionMasterLinkVersionTable.masterLinkId, link.id),
-          eq(promotionMasterLinkVersionTable.versionNo, link.activeVersionNo),
-        ),
-      )
-      .limit(1);
-    const targets = await tx
-      .select()
-      .from(promotionChannelTargetTable)
-      .where(eq(promotionChannelTargetTable.masterLinkId, link.id));
-    return { shlinkCfg, link, version: version ?? null, targets };
-  });
-  if (!loaded || !loaded.version) return;
-
-  const { shlinkCfg, link, version, targets } = loaded;
-  if (!shlinkCfg.baseUrl || !shlinkCfg.apiKey) return;
-
-  const dualStoreUrl = `${webOriginFallback()}/promo/${encodeURIComponent(link.trackingId)}`;
-  try {
-    const short = await provider.ensureShortLink(shlinkCfg, {
-      slug: link.slug,
-      longUrl: dualStoreUrl,
-      title: `${link.appId} · ${link.activityId} · ${link.trackingId}`,
-      tags: ["geo-platform", link.projectId, link.activityId, link.trackingId],
-    });
-    const rules = buildShlinkRedirectRules(
-      { iosStoreUrl: version.iosStoreUrl, androidStoreUrl: version.androidStoreUrl },
-      targets.map((t) => ({
-        id: t.id,
-        sourceCode: t.sourceCode,
-        iosUrl: t.iosUrl,
-        androidUrl: t.androidUrl,
-        iosCampaignToken: t.iosCampaignToken,
-        androidUtmSource: t.androidUtmSource,
-        androidUtmCampaign: t.androidUtmCampaign,
-        verified: t.verified,
-        updatedAt: t.updatedAt,
-      })),
-      allowedHosts,
-    );
-    await provider.syncRedirectRules(shlinkCfg, {
-      shortCode: short.shortCode,
-      domain: short.domain,
-      rules,
-    });
-    await db
-      .update(promotionMasterLinkTable)
-      .set({
-        shlinkShortCode: short.shortCode,
-        shlinkDomain: short.domain,
-        shlinkShortUrl: short.shortUrl,
-        shlinkSyncedAt: new Date(),
-        shlinkSyncError: null,
-      })
-      .where(eq(promotionMasterLinkTable.id, link.id));
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    await db
-      .update(promotionMasterLinkTable)
-      .set({ shlinkSyncError: msg })
-      .where(eq(promotionMasterLinkTable.id, link.id));
-  }
-}
-
 async function readAppConfig(tx: Tx): Promise<AppPromotionConfig | null> {
   const [row] = await tx
     .select({ value: appSettingTable.value })
@@ -497,13 +367,9 @@ async function readAppConfig(tx: Tx): Promise<AppPromotionConfig | null> {
   return parsed.success ? parsed.data : null;
 }
 
-export async function buildMasterLinkView(
-  tx: Tx,
-  linkId: string,
-  shlinkCfg?: ShlinkResolvedConfig,
-): Promise<MasterLinkView> {
+export async function buildMasterLinkView(tx: Tx, linkId: string): Promise<MasterLinkView> {
   await ensureBuiltinPlatforms(tx);
-  const cfg = shlinkCfg ?? (await resolveShlinkConfig(tx));
+  const appConfig = await readAppConfig(tx);
   const [link] = await tx
     .select()
     .from(promotionMasterLinkTable)
@@ -523,23 +389,18 @@ export async function buildMasterLinkView(
     .limit(1);
   if (!version) throw new DomainError("INTERNAL", "主推广链接缺少生效配置版本");
 
-  const [targets, platforms] = await Promise.all([
-    tx
-      .select()
-      .from(promotionChannelTargetTable)
-      .where(eq(promotionChannelTargetTable.masterLinkId, link.id))
-      .orderBy(asc(promotionChannelTargetTable.sourceCode)),
-    tx
-      .select()
-      .from(promotionPlatformTable)
-      .where(eq(promotionPlatformTable.enabled, true))
-      .orderBy(asc(promotionPlatformTable.sortOrder), asc(promotionPlatformTable.createdAt)),
-  ]);
+  const targets = await tx
+    .select()
+    .from(promotionChannelTargetTable)
+    .where(eq(promotionChannelTargetTable.masterLinkId, link.id))
+    .orderBy(asc(promotionChannelTargetTable.sourceCode));
+  const platforms = await tx
+    .select()
+    .from(promotionPlatformTable)
+    .where(eq(promotionPlatformTable.enabled, true))
+    .orderBy(asc(promotionPlatformTable.sortOrder), asc(promotionPlatformTable.createdAt));
 
-  const publicBase = resolvePublicShortLinkBase(cfg);
-  const masterUrl =
-    link.shlinkShortUrl ??
-    (publicBase ? `${publicBase}/${link.slug}` : `${webOriginFallback()}/r/${link.slug}`);
+  const masterUrl = resolveMasterUrl(link, appConfig);
 
   const channelTargets: ChannelTargetView[] = targets.map((t) => ({
     id: t.id,
@@ -571,10 +432,6 @@ export async function buildMasterLinkView(
     videoId: link.videoId,
     entryType: link.entryType,
     masterUrl,
-    shlinkShortCode: link.shlinkShortCode,
-    shlinkShortUrl: link.shlinkShortUrl,
-    shlinkSyncedAt: link.shlinkSyncedAt,
-    shlinkSyncError: link.shlinkSyncError,
     verificationStatus: link.verificationStatus === "verified" ? "verified" : "pending_test",
     verifiedAt: link.verifiedAt,
     verificationNote: link.verificationNote,
@@ -588,7 +445,8 @@ export async function buildMasterLinkView(
         version.iosFallbackMode === "plain_store_clicks_only" ? "plain_store_clicks_only" : "campaign",
       iosAttributionScope: (version.iosAttributionScope as AttributionScope) || "content",
       androidAttributionScope:
-        (version.androidAttributionScope as Exclude<AttributionScope, "plain_store_clicks_only">) || "content",
+        (version.androidAttributionScope as Exclude<AttributionScope, "plain_store_clicks_only">) ||
+        "content",
       reason: version.reason,
       effectiveAt: version.effectiveAt,
     },
@@ -671,7 +529,8 @@ export async function ensureMasterLinkInTx(
       appId,
       activityId,
       scopeKey,
-      contentId: params.contentId,
+      // 共用主页入口由活动下多篇内容共享，不绑在单篇稿件外键上，避免删单稿级联影响共用链接
+      contentId: params.entryType === "shared_home" ? null : params.contentId,
       videoId: params.videoId ?? null,
       entryType: params.entryType,
       activeVersionNo: 1,
@@ -731,16 +590,11 @@ export async function ensureMasterLinkInTx(
   return { linkId: inserted.id, versionId: version.id, trackingId, newlyCreated: true };
 }
 
-/** 对外接口：为稿件创建或复用唯一主链接，并推送到 Shlink。 */
-export async function ensureMasterLink(
-  db: Db,
-  provider: ShortLinkProvider,
-  actor: Actor,
-  raw: unknown,
-): Promise<MasterLinkView> {
+/** 对外接口：为稿件创建或复用唯一主推广链接，并为所有已启用平台派生专属短链。 */
+export async function ensureMasterLink(db: Db, actor: Actor, raw: unknown): Promise<MasterLinkView> {
   requireScope(actor, "content:write");
   const input = parseInput(ensureMasterLinkInput, raw);
-  const result = await db.transaction(async (tx) => {
+  const linkId = await db.transaction(async (tx) => {
     await lockOwner(tx, actor.userId);
     const [replayed] = await tx
       .select({ id: promotionMasterLinkTable.id })
@@ -753,8 +607,7 @@ export async function ensureMasterLink(
       )
       .limit(1);
     if (replayed) {
-      const cfg = await readAppConfig(tx);
-      return { linkId: replayed.id, config: cfg };
+      return replayed.id;
     }
 
     const [content] = await tx
@@ -776,9 +629,12 @@ export async function ensureMasterLink(
       !input.androidStoreUrl &&
       !config.iosStoreUrl &&
       !config.androidStoreUrl &&
-      !config.landingUrl
+      (input.mode !== "landing" || !config.landingUrl)
     ) {
       throw new DomainError("CONFLICT", "尚未配置 App Store 或 Google Play 推广链接，无法生成主链接");
+    }
+    if (input.mode === "landing" && !config.landingUrl) {
+      throw new DomainError("CONFLICT", "落地页模式要求先在受控后台配置已接入的落地页地址");
     }
 
     const ensured = await ensureMasterLinkInTx(tx, actor, {
@@ -793,11 +649,62 @@ export async function ensureMasterLink(
       activityId: input.activityId,
       config,
     });
-    return { linkId: ensured.linkId, config };
+
+    // 同步当前稿件生效的推广入口绑定，使“生成/复用主链接”后确认发布能直接锁定主链接与版本
+    const effectiveBindingConfig: Record<string, unknown> = {
+      ...config,
+      iosStoreUrl: input.iosStoreUrl ?? config.iosStoreUrl,
+      androidStoreUrl: input.androidStoreUrl ?? config.androidStoreUrl,
+      iosFallbackMode: input.iosFallbackMode ?? config.iosFallbackMode,
+      promotionMode: input.mode,
+    };
+    const [activeBinding] = await tx
+      .select({
+        id: promotionBindingTable.id,
+        entryType: promotionBindingTable.entryType,
+        masterLinkId: promotionBindingTable.masterLinkId,
+      })
+      .from(promotionBindingTable)
+      .where(
+        and(eq(promotionBindingTable.contentId, input.contentId), eq(promotionBindingTable.active, true)),
+      )
+      .limit(1);
+
+    if (
+      activeBinding &&
+      activeBinding.masterLinkId === ensured.linkId &&
+      activeBinding.entryType === input.entryType
+    ) {
+      await tx
+        .update(promotionBindingTable)
+        .set({
+          masterLinkVersionId: ensured.versionId,
+          config: effectiveBindingConfig,
+        })
+        .where(eq(promotionBindingTable.id, activeBinding.id));
+    } else {
+      if (activeBinding) {
+        await tx
+          .update(promotionBindingTable)
+          .set({ active: false })
+          .where(eq(promotionBindingTable.id, activeBinding.id));
+      }
+      await tx.insert(promotionBindingTable).values({
+        contentId: input.contentId,
+        entryType: input.entryType,
+        entryCode: ensured.trackingId,
+        masterLinkId: ensured.linkId,
+        masterLinkVersionId: ensured.versionId,
+        config: effectiveBindingConfig,
+        active: true,
+        createdBy: actor.userId,
+      });
+    }
+
+    return ensured.linkId;
   });
 
-  await pushMasterLinkToShlink(db, provider, result.linkId, allowedHostsFromConfig(result.config));
-  return db.transaction((tx) => buildMasterLinkView(tx, result.linkId));
+  return db.transaction((tx) => buildMasterLinkView(tx, linkId));
 }
 
 export async function getMasterLinkForContent(
@@ -834,16 +741,11 @@ export async function getMasterLinkForContent(
   });
 }
 
-/** 更新主链接双店目标/Apple 降级模式：新建配置版本并同步到 Shlink，不覆盖历史或回填归因（PRD 3.5.5.1 #8/#9）。 */
-export async function updateMasterLinkTargets(
-  db: Db,
-  provider: ShortLinkProvider,
-  actor: Actor,
-  raw: unknown,
-): Promise<MasterLinkView> {
+/** 更新主链接双店目标/Apple 降级模式：新建配置版本，不覆盖历史或回填归因（PRD 3.5.5.1 #8/#9）。 */
+export async function updateMasterLinkTargets(db: Db, actor: Actor, raw: unknown): Promise<MasterLinkView> {
   requireScope(actor, "content:write");
   const input = parseInput(updateMasterLinkTargetsInput, raw);
-  const { linkId, config } = await db.transaction(async (tx) => {
+  const linkId = await db.transaction(async (tx) => {
     await lockOwner(tx, actor.userId);
     const [replayed] = await tx
       .select({ masterLinkId: promotionMasterLinkVersionTable.masterLinkId })
@@ -856,7 +758,7 @@ export async function updateMasterLinkTargets(
       )
       .limit(1);
     const config = await readAppConfig(tx);
-    if (replayed) return { linkId: replayed.masterLinkId, config };
+    if (replayed) return replayed.masterLinkId;
 
     const [link] = await tx
       .select()
@@ -903,13 +805,50 @@ export async function updateMasterLinkTargets(
 
     await tx
       .update(promotionMasterLinkTable)
-      .set({ activeVersionNo: nextVersionNo })
+      .set({
+        activeVersionNo: nextVersionNo,
+        verificationStatus: "pending_test",
+        testedDevices: [],
+      })
       .where(eq(promotionMasterLinkTable.id, link.id));
 
     await tx
       .update(promotionBindingTable)
       .set({ masterLinkVersionId: ver.id })
       .where(and(eq(promotionBindingTable.masterLinkId, link.id), eq(promotionBindingTable.active, true)));
+
+    // PRD 3.5.5.1 #9：主链接目标版本变化时，尚未开始执行的任务暂停待复核并标记需重新审批，已发布任务保留原配置快照不变
+    if (link.contentId) {
+      const pendingTasks = await tx
+        .select({ id: publishTaskTable.id, status: publishTaskTable.status })
+        .from(publishTaskTable)
+        .where(
+          and(
+            eq(publishTaskTable.contentId, link.contentId),
+            inArray(publishTaskTable.status, ["pending", "pending_manual"]),
+          ),
+        );
+      for (const pt of pendingTasks) {
+        await tx
+          .update(publishTaskTable)
+          .set({
+            status: "paused",
+            approvalStatus: "invalidated",
+            pauseReason: `推广主链接配置已升级到 v${nextVersionNo}，请复核审批后恢复或重新确认`,
+          })
+          .where(eq(publishTaskTable.id, pt.id));
+        await tx.insert(taskEventTable).values({
+          taskId: pt.id,
+          fromStatus: pt.status,
+          toStatus: "paused",
+          event: "pause",
+          actorId: actor.userId,
+          actorVia: actor.via,
+          reason: `推广主链接配置升级到 v${nextVersionNo}`,
+          requestId: input.requestId,
+        });
+      }
+    }
 
     await writeAudit(tx, {
       actor,
@@ -923,23 +862,17 @@ export async function updateMasterLinkTargets(
         reason: input.reason,
       },
     });
-    return { linkId: link.id, config };
+    return link.id;
   });
 
-  await pushMasterLinkToShlink(db, provider, linkId, allowedHostsFromConfig(config));
   return db.transaction((tx) => buildMasterLinkView(tx, linkId));
 }
 
-/** 配置内容 × 平台独立官方活动目标并刷新 Shlink 动态规则（PRD 3.5.5.1 #5）。 */
-export async function upsertChannelTarget(
-  db: Db,
-  provider: ShortLinkProvider,
-  actor: Actor,
-  raw: unknown,
-): Promise<MasterLinkView> {
+/** 配置内容 × 平台独立官方活动目标（PRD 3.5.5.1 #5）。 */
+export async function upsertChannelTarget(db: Db, actor: Actor, raw: unknown): Promise<MasterLinkView> {
   requireScope(actor, "content:write");
   const input = parseInput(upsertChannelTargetInput, raw);
-  const { linkId, config } = await db.transaction(async (tx) => {
+  const linkId = await db.transaction(async (tx) => {
     await ensureBuiltinPlatforms(tx);
     const [link] = await tx
       .select()
@@ -1004,19 +937,14 @@ export async function upsertChannelTarget(
       requestId: input.requestId,
       metadata: { sourceCode: input.sourceCode, verified: input.verified },
     });
-    return { linkId: link.id, config };
+    return link.id;
   });
 
-  await pushMasterLinkToShlink(db, provider, linkId, allowedHostsFromConfig(config));
   return db.transaction((tx) => buildMasterLinkView(tx, linkId));
 }
 
 /** 登记发前双端试跳核验结论（PRD 3.5.5.1 #7）。 */
-export async function verifyMasterLink(
-  db: Db,
-  actor: Actor,
-  raw: unknown,
-): Promise<MasterLinkView> {
+export async function verifyMasterLink(db: Db, actor: Actor, raw: unknown): Promise<MasterLinkView> {
   requireScope(actor, "publish:confirm");
   const input = parseInput(verifyMasterLinkInput, raw);
   const linkId = await db.transaction(async (tx) => {
@@ -1111,7 +1039,7 @@ async function resolveChannelAndPublishInstance(
 }
 
 /**
- * 第一方智能推广链接路由（/r/[slug]）：支持直跳或 Shlink 回源兜底。
+ * 自研第一方智能推广链接路由（/r/[slug]）：按渠道尾缀与访客设备分流至双店或首方双店选择页。
  * 先选定安全目标，再记访问事件——统计写入失败绝不阻断合法跳转（PRD 3.5.5.2）。
  */
 export async function resolveSmartRedirect(
@@ -1186,7 +1114,7 @@ export async function resolveSmartRedirect(
   });
 
   const os = detectOsFromUserAgent(input.userAgent);
-  const botReason = detectBotReason(input.userAgent, false);
+  const botReason = detectBotReason(input.userAgent);
   const testFlag = input.test === true;
   const referrerHost = extractRefererHost(input.referer);
 
@@ -1211,7 +1139,9 @@ export async function resolveSmartRedirect(
     targetStore = "dual_store_page";
     const fallback = new URL(`/promo/${encodeURIComponent(resolved.link.trackingId)}`, input.webOrigin);
     if (resolved.channelInfo.sourceCode) fallback.searchParams.set("src", resolved.channelInfo.sourceCode);
-    if (resolved.channelInfo.publishInstanceId) fallback.searchParams.set("pub", resolved.channelInfo.publishInstanceId);
+    if (resolved.channelInfo.publishInstanceId) {
+      fallback.searchParams.set("pub", resolved.channelInfo.publishInstanceId);
+    }
     if (testFlag) fallback.searchParams.set("test", "1");
     fallback.searchParams.set("os", os);
     location = fallback.toString();
@@ -1219,32 +1149,54 @@ export async function resolveSmartRedirect(
 
   const counted = !testFlag && botReason === null;
   const excludeReason = testFlag ? "发前测试流量" : botReason;
+  const occurredAt = new Date();
 
   // 事件入库与跳转解耦：记账异常不阻断用户跳转商店（PRD 3.5.5.2）。
   try {
-    await db.insert(promotionEventTable).values({
-      entryCode: resolved.link.trackingId,
-      masterLinkId: resolved.link.id,
-      publishInstanceId: resolved.channelInfo.publishInstanceId,
-      kind: "smart_visit",
-      platform: targetStore === "ios" || targetStore === "android" ? targetStore : null,
-      actionKey: randomUUID(),
-      sessionKey: null,
-      sourceCode: resolved.channelInfo.sourceCode,
-      rawSourceParam: resolved.channelInfo.rawSourceParam,
-      pubParam: input.pub?.trim() || null,
-      sourceDetectionMethod: resolved.channelInfo.sourceDetectionMethod,
-      referrerHost,
-      os,
-      targetStore,
-      redirectStatus: 302,
-      testFlag,
-      configVersion: resolved.version.versionNo,
-      collectorSource: "first_party",
-      counted,
-      excludeReason,
-      occurredAt: new Date(),
-    });
+    const [inserted] = await db
+      .insert(promotionEventTable)
+      .values({
+        entryCode: resolved.link.trackingId,
+        masterLinkId: resolved.link.id,
+        publishInstanceId: resolved.channelInfo.publishInstanceId,
+        kind: "smart_visit",
+        platform: targetStore === "ios" || targetStore === "android" ? targetStore : null,
+        actionKey: randomUUID(),
+        sessionKey: null,
+        sourceCode: resolved.channelInfo.sourceCode,
+        rawSourceParam: resolved.channelInfo.rawSourceParam,
+        pubParam: input.pub?.trim() || null,
+        sourceDetectionMethod: resolved.channelInfo.sourceDetectionMethod,
+        referrerHost,
+        os,
+        targetStore,
+        redirectStatus: 302,
+        testFlag,
+        configVersion: resolved.version.versionNo,
+        collectorSource: "first_party",
+        counted,
+        excludeReason,
+        occurredAt,
+      })
+      .returning({ id: promotionEventTable.id });
+
+    if (targetStore === "dual_store_page" && inserted?.id) {
+      const withVid = new URL(location);
+      withVid.searchParams.set("vid", inserted.id);
+      location = withVid.toString();
+    }
+
+    if (counted) {
+      await upsertSyncState(db, "first_party_links", {
+        displayName: "自研智能推广链接服务 (/r)",
+        mode: "auto",
+        status: "verified",
+        lastSuccessAt: occurredAt,
+        latestBusinessDate: businessDayWindow(occurredAt).day,
+        errorMessage: null,
+        coverageNote: "第一方有效访问事件主源",
+      });
+    }
   } catch {
     // 跳转优先于采集失败；记录异常不阻断重定向
   }
@@ -1258,12 +1210,144 @@ export async function resolveSmartRedirect(
   };
 }
 
+/**
+ * 双店选择页（/promo/[trackingId]）上的用户手动选店跳转（PRD 3.5.5.2 #6 & 4.5.3）：
+ * 保留原始访问设备 OS（other / unknown），仅更新或补充实际目标端跳转，绝不重复累计有效推广访问次数。
+ */
+export async function resolveDualStoreChoice(
+  db: Db,
+  raw: unknown,
+  meta: { userAgent?: string | null; referer?: string | null } = {},
+): Promise<{ location: string; targetStore: "ios" | "android" }> {
+  const input = parseInput(dualStoreChoiceInput, raw);
+  const resolved = await db.transaction(async (tx) => {
+    await ensureBuiltinPlatforms(tx);
+    const config = await readAppConfig(tx);
+    const allowedHosts = allowedHostsFromConfig(config);
+    const [link] = await tx
+      .select()
+      .from(promotionMasterLinkTable)
+      .where(
+        or(
+          eq(promotionMasterLinkTable.trackingId, input.code),
+          eq(promotionMasterLinkTable.slug, input.code.toLowerCase()),
+        ),
+      )
+      .limit(1);
+    if (!link) throw new DomainError("NOT_FOUND", "推广链接不存在");
+
+    const [version] = await tx
+      .select()
+      .from(promotionMasterLinkVersionTable)
+      .where(
+        and(
+          eq(promotionMasterLinkVersionTable.masterLinkId, link.id),
+          eq(promotionMasterLinkVersionTable.versionNo, link.activeVersionNo),
+        ),
+      )
+      .limit(1);
+    if (!version) throw new DomainError("INTERNAL", "推广链接缺少有效配置版本");
+
+    const channelInfo = await resolveChannelAndPublishInstance(
+      tx,
+      link.id,
+      link.contentId,
+      input.src ?? null,
+      input.pub ?? null,
+    );
+    const [channelTarget] = channelInfo.sourceCode
+      ? await tx
+          .select()
+          .from(promotionChannelTargetTable)
+          .where(
+            and(
+              eq(promotionChannelTargetTable.masterLinkId, link.id),
+              eq(promotionChannelTargetTable.sourceCode, channelInfo.sourceCode),
+              eq(promotionChannelTargetTable.verified, true),
+            ),
+          )
+          .limit(1)
+      : [undefined];
+
+    const candidate =
+      input.targetStore === "ios"
+        ? (channelTarget?.iosUrl ?? version.iosStoreUrl)
+        : (channelTarget?.androidUrl ?? version.androidStoreUrl);
+    if (!isSafeStoreUrl(candidate, allowedHosts)) {
+      throw new DomainError(
+        "CONFLICT",
+        `${input.targetStore === "ios" ? "App Store" : "Google Play"} 官方推广链接尚未配置或未通过域名白名单校验`,
+      );
+    }
+    return { link, version, channelInfo, candidate };
+  });
+
+  try {
+    let updatedExisting = false;
+    if (input.visitEventId) {
+      const updated = await db
+        .update(promotionEventTable)
+        .set({
+          targetStore: input.targetStore,
+          platform: input.targetStore,
+        })
+        .where(
+          and(
+            eq(promotionEventTable.id, input.visitEventId),
+            eq(promotionEventTable.entryCode, resolved.link.trackingId),
+            eq(promotionEventTable.kind, "smart_visit"),
+          ),
+        )
+        .returning({ id: promotionEventTable.id });
+      updatedExisting = updated.length > 0;
+    }
+
+    if (!updatedExisting) {
+      const os = detectOsFromUserAgent(meta.userAgent);
+      const botReason = detectBotReason(meta.userAgent);
+      const counted = !input.test && botReason === null;
+      await db.insert(promotionEventTable).values({
+        entryCode: resolved.link.trackingId,
+        masterLinkId: resolved.link.id,
+        publishInstanceId: resolved.channelInfo.publishInstanceId,
+        kind: "store_click",
+        platform: input.targetStore,
+        actionKey: randomUUID(),
+        sessionKey: null,
+        sourceCode: resolved.channelInfo.sourceCode,
+        rawSourceParam: resolved.channelInfo.rawSourceParam,
+        pubParam: input.pub?.trim() || null,
+        sourceDetectionMethod: resolved.channelInfo.sourceDetectionMethod,
+        referrerHost: extractRefererHost(meta.referer),
+        os,
+        targetStore: input.targetStore,
+        redirectStatus: 302,
+        testFlag: input.test,
+        configVersion: resolved.version.versionNo,
+        collectorSource: "dual_store_choice",
+        counted,
+        excludeReason: input.test ? "发前测试流量" : botReason,
+        occurredAt: new Date(),
+      });
+    }
+  } catch {
+    // 选店记账异常不阻断用户前往官方商店
+  }
+
+  return {
+    location: resolved.candidate,
+    targetStore: input.targetStore,
+  };
+}
+
 /** 公开双店选择页的数据加载（不暴露内部敏感信息）。 */
 export async function getDualStoreFallbackPageData(
   db: Db,
   code: string,
+  src?: string | null,
 ): Promise<{
   trackingId: string;
+  slug: string;
   appName: string;
   campaignCode: string;
   iosStoreUrl: string | null;
@@ -1292,13 +1376,30 @@ export async function getDualStoreFallbackPageData(
         ),
       )
       .limit(1);
+    const normalizedSrc = src?.trim().toLowerCase() || null;
+    const [channelTarget] = normalizedSrc
+      ? await tx
+          .select()
+          .from(promotionChannelTargetTable)
+          .where(
+            and(
+              eq(promotionChannelTargetTable.masterLinkId, link.id),
+              eq(promotionChannelTargetTable.sourceCode, normalizedSrc),
+              eq(promotionChannelTargetTable.verified, true),
+            ),
+          )
+          .limit(1)
+      : [undefined];
     const hosts = allowedHostsFromConfig(config);
+    const iosCandidate = channelTarget?.iosUrl ?? version?.iosStoreUrl ?? null;
+    const androidCandidate = channelTarget?.androidUrl ?? version?.androidStoreUrl ?? null;
     return {
       trackingId: link.trackingId,
+      slug: link.slug,
       appName: config?.appName ?? link.appId,
       campaignCode: link.activityId,
-      iosStoreUrl: isSafeStoreUrl(version?.iosStoreUrl, hosts) ? version.iosStoreUrl : null,
-      androidStoreUrl: isSafeStoreUrl(version?.androidStoreUrl, hosts) ? version.androidStoreUrl : null,
+      iosStoreUrl: isSafeStoreUrl(iosCandidate, hosts) ? iosCandidate : null,
+      androidStoreUrl: isSafeStoreUrl(androidCandidate, hosts) ? androidCandidate : null,
     };
   });
 }
@@ -1345,228 +1446,12 @@ async function upsertSyncState(
     });
 }
 
-/** 从 Shlink REST API 拉取访问事件并幂等入库（按 externalVisitId 去重，PRD 3.5.5.3）。 */
-export async function syncShlinkVisits(
-  db: Db,
-  provider: ShortLinkProvider,
-  actor: Actor,
-  raw: unknown = {},
-): Promise<ShlinkSyncResult> {
-  if (actor.userId !== "system" && !actor.scopes.includes("admin")) {
-    requireScope(actor, "publish:confirm");
-  }
-  const input = parseInput(syncShlinkVisitsInput, raw);
-  const { shlinkCfg, links, versionsByLink, config } = await db.transaction(async (tx) => {
-    await ensureBuiltinPlatforms(tx);
-    const shlinkCfg = await resolveShlinkConfig(tx);
-    const config = await readAppConfig(tx);
-    const links = await tx
-      .select()
-      .from(promotionMasterLinkTable)
-      .where(input.masterLinkId ? eq(promotionMasterLinkTable.id, input.masterLinkId) : undefined);
-    const versions =
-      links.length > 0
-        ? await tx
-            .select()
-            .from(promotionMasterLinkVersionTable)
-            .where(
-              inArray(
-                promotionMasterLinkVersionTable.masterLinkId,
-                links.map((l) => l.id),
-              ),
-            )
-            .orderBy(desc(promotionMasterLinkVersionTable.effectiveAt))
-        : [];
-    const versionsByLink = new Map<string, (typeof versions)[number][]>();
-    for (const v of versions) {
-      const list = versionsByLink.get(v.masterLinkId) ?? [];
-      list.push(v);
-      versionsByLink.set(v.masterLinkId, list);
-    }
-    return { shlinkCfg, links, versionsByLink, config };
-  });
-
-  if (!shlinkCfg.baseUrl || !shlinkCfg.apiKey) {
-    await upsertSyncState(db, "shlink", {
-      displayName: "Shlink 智能短链服务",
-      mode: "auto",
-      status: "not_connected",
-      errorMessage: "尚未配置 Shlink 服务地址或 API Key",
-    });
-    return {
-      status: "not_connected",
-      linksProcessed: 0,
-      syncedVisits: 0,
-      skippedDuplicates: 0,
-      botFiltered: 0,
-      message: "尚未配置 Shlink 服务地址或 API Key",
-    };
-  }
-
-  let linksProcessed = 0;
-  let syncedVisits = 0;
-  let skippedDuplicates = 0;
-  let botFiltered = 0;
-  let latestVisitAt: Date | null = null;
-  const hosts = allowedHostsFromConfig(config);
-
-  try {
-    for (const link of links) {
-      // 如果主链接还没推到 Shlink，这里顺手补建一次，确保短码存在。
-      if (!link.shlinkShortCode) {
-        await pushMasterLinkToShlink(db, provider, link.id, hosts);
-      }
-      const [freshLink] = await db
-        .select()
-        .from(promotionMasterLinkTable)
-        .where(eq(promotionMasterLinkTable.id, link.id))
-        .limit(1);
-      const shortCode = freshLink?.shlinkShortCode ?? link.slug;
-      linksProcessed++;
-
-      let page = 1;
-      let pagesCount = 1;
-      do {
-        const result = await provider.listVisits(shlinkCfg, {
-          shortCode,
-          domain: freshLink?.shlinkDomain ?? link.shlinkDomain,
-          page,
-          itemsPerPage: 100,
-        });
-        pagesCount = result.pagesCount;
-        for (const visit of result.visits) {
-          let srcParam: string | null = null;
-          let pubParam: string | null = null;
-          let testFlag = false;
-          if (visit.visitedUrl) {
-            try {
-              const parsed = new URL(visit.visitedUrl);
-              srcParam = parsed.searchParams.get("src");
-              pubParam = parsed.searchParams.get("pub");
-              testFlag = parsed.searchParams.get("test") === "1";
-            } catch {
-              // ignore unparseable visitedUrl
-            }
-          }
-          const botReason = detectBotReason(visit.userAgent, visit.potentialBot);
-          if (botReason) botFiltered++;
-
-          const os = detectOsFromUserAgent(visit.userAgent);
-          const referrerHost = extractRefererHost(visit.referer);
-          const channelInfo = await db.transaction((tx) =>
-            resolveChannelAndPublishInstance(tx, link.id, link.contentId, srcParam, pubParam),
-          );
-
-          let targetStore: "ios" | "android" | "dual_store_page" =
-            os === "ios" ? "ios" : os === "android" ? "android" : "dual_store_page";
-          if (visit.redirectUrl?.includes("/promo/")) targetStore = "dual_store_page";
-          else if (visit.redirectUrl?.includes("apps.apple.com") || visit.redirectUrl?.includes("itunes.apple.com")) {
-            targetStore = "ios";
-          } else if (visit.redirectUrl?.includes("play.google.com")) {
-            targetStore = "android";
-          }
-
-          const linkVersions = versionsByLink.get(link.id) ?? [];
-          const activeAtVisit =
-            linkVersions.find((v) => v.effectiveAt.getTime() <= visit.date.getTime()) ?? linkVersions.at(-1);
-          const counted = !testFlag && botReason === null;
-          const excludeReason = testFlag ? "发前测试流量" : botReason;
-
-          const inserted = await db
-            .insert(promotionEventTable)
-            .values({
-              entryCode: link.trackingId,
-              masterLinkId: link.id,
-              publishInstanceId: channelInfo.publishInstanceId,
-              kind: "smart_visit",
-              platform: targetStore === "ios" || targetStore === "android" ? targetStore : null,
-              actionKey: visit.externalVisitId,
-              sessionKey: null,
-              sourceCode: channelInfo.sourceCode,
-              rawSourceParam: channelInfo.rawSourceParam,
-              pubParam: pubParam?.trim() || null,
-              sourceDetectionMethod: channelInfo.sourceDetectionMethod,
-              referrerHost,
-              os,
-              targetStore,
-              redirectStatus: 302,
-              testFlag,
-              configVersion: activeAtVisit?.versionNo ?? link.activeVersionNo,
-              collectorSource: "shlink",
-              externalVisitId: visit.externalVisitId,
-              geoCountry: visit.geoCountry,
-              geoCity: visit.geoCity,
-              counted,
-              excludeReason,
-              occurredAt: visit.date,
-            })
-            .onConflictDoNothing()
-            .returning({ id: promotionEventTable.id });
-
-          if (inserted.length > 0) {
-            syncedVisits++;
-          } else {
-            skippedDuplicates++;
-          }
-          if (!latestVisitAt || visit.date.getTime() > latestVisitAt.getTime()) {
-            latestVisitAt = visit.date;
-          }
-        }
-        page++;
-      } while (page <= pagesCount);
-    }
-
-    const now = new Date();
-    const latestBusinessDate = latestVisitAt ? businessDayWindow(latestVisitAt).day : businessDayWindow(now).day;
-    await upsertSyncState(db, "shlink", {
-      displayName: "Shlink 智能短链服务",
-      mode: "auto",
-      status: "verified",
-      lastSuccessAt: now,
-      latestBusinessDate,
-      errorMessage: null,
-      coverageNote: `已同步 ${linksProcessed} 条主链接`,
-    });
-    await db.transaction((tx) =>
-      writeAudit(tx, {
-        actor,
-        objectType: "promotion_sync",
-        objectId: "shlink",
-        action: "promotion.shlink.sync",
-        metadata: { linksProcessed, syncedVisits, skippedDuplicates, botFiltered },
-      }),
-    );
-
-    return {
-      status: "verified",
-      linksProcessed,
-      syncedVisits,
-      skippedDuplicates,
-      botFiltered,
-      message: `Shlink 同步完成：新增 ${syncedVisits} 条访问记录（过滤机器人 ${botFiltered} 条，跳过重复 ${skippedDuplicates} 条）`,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    await upsertSyncState(db, "shlink", {
-      displayName: "Shlink 智能短链服务",
-      mode: "auto",
-      status: "failed",
-      errorMessage: message,
-    });
-    throw error;
-  }
-}
-
 /** 推广映射对照表（PRD 3.5.5.1 可查询、可导出）。按当前操作者隔离本人内容（admin/汇总授权例外）。 */
-export async function listPromotionMappings(
-  db: Db,
-  actor: Actor,
-): Promise<PromotionMappingRow[]> {
+export async function listPromotionMappings(db: Db, actor: Actor): Promise<PromotionMappingRow[]> {
   requireScope(actor, "publish:confirm");
   return db.transaction(async (tx) => {
     await ensureBuiltinPlatforms(tx);
-    const shlinkCfg = await resolveShlinkConfig(tx);
-    const publicBase = resolvePublicShortLinkBase(shlinkCfg);
+    const appConfig = await readAppConfig(tx);
     const links = await tx
       .select()
       .from(promotionMasterLinkTable)
@@ -1595,10 +1480,25 @@ export async function listPromotionMappings(
               serial: publishTaskTable.serial,
               contentId: publishTaskTable.contentId,
               status: publishTaskTable.status,
+              platform: channelAccountTable.platform,
             })
             .from(publishTaskTable)
+            .innerJoin(channelAccountTable, eq(channelAccountTable.id, publishTaskTable.accountId))
             .where(inArray(publishTaskTable.contentId, contentIds))
         : [];
+    const taskIds = tasks.map((t) => t.id);
+    const receipts =
+      taskIds.length > 0
+        ? await tx
+            .select({
+              taskId: receiptTable.taskId,
+              postUrl: receiptTable.postUrl,
+              actualAt: receiptTable.actualAt,
+            })
+            .from(receiptTable)
+            .where(and(inArray(receiptTable.taskId, taskIds), eq(receiptTable.status, "valid")))
+        : [];
+    const receiptByTask = new Map(receipts.map((r) => [r.taskId, r]));
     const contents =
       contentIds.length > 0
         ? await tx
@@ -1618,27 +1518,25 @@ export async function listPromotionMappings(
       ) {
         continue;
       }
-      const ver = versions.find(
-        (v) => v.masterLinkId === link.id && v.versionNo === link.activeVersionNo,
-      );
-      const masterUrl =
-        link.shlinkShortUrl ??
-        (publicBase ? `${publicBase}/${link.slug}` : `${webOriginFallback()}/r/${link.slug}`);
+      const ver = versions.find((v) => v.masterLinkId === link.id && v.versionNo === link.activeVersionNo);
+      const masterUrl = resolveMasterUrl(link, appConfig);
       const linkTargets = channelTargets.filter((t) => t.masterLinkId === link.id);
-      const linkTasks = tasks
-        .filter((t) => t.contentId === link.contentId)
-        .map((t) => ({
-          taskId: t.id,
-          taskCode: formatCode("PUB", t.serial),
-          status: t.status,
-          postUrl: null as string | null,
-          actualAt: null as Date | null,
-        }));
-
       for (const p of platforms) {
         const ct = linkTargets.find((t) => t.sourceCode === p.sourceCode);
         const derived = new URL(masterUrl);
         derived.searchParams.set("src", p.sourceCode);
+        const linkTasks = tasks
+          .filter((t) => t.contentId === link.contentId && t.platform.toLowerCase() === p.sourceCode)
+          .map((t) => {
+            const rec = receiptByTask.get(t.id);
+            return {
+              taskId: t.id,
+              taskCode: formatCode("PUB", t.serial),
+              status: t.status,
+              postUrl: rec?.postUrl ?? null,
+              actualAt: rec?.actualAt ?? null,
+            };
+          });
         rows.push({
           promotionId: link.id,
           promotionCode: link.promotionCode,
@@ -1659,8 +1557,6 @@ export async function listPromotionMappings(
           iosAttributionScope: (ver?.iosAttributionScope as AttributionScope) ?? "content",
           androidAttributionScope: ver?.androidAttributionScope ?? "content",
           verificationStatus: link.verificationStatus,
-          shlinkShortCode: link.shlinkShortCode,
-          shlinkShortUrl: link.shlinkShortUrl,
           platformSourceCode: p.sourceCode,
           platformDisplayName: p.displayName,
           platformEnabled: p.enabled,
@@ -1701,7 +1597,6 @@ export function serializeMappingsCsv(rows: readonly PromotionMappingRow[]): stri
     "channel_android_url",
     "channel_target_verified",
     "verification_status",
-    "shlink_short_code",
   ];
   const esc = (val: unknown) => {
     const str = val === null || val === undefined ? "" : String(val);
@@ -1734,7 +1629,6 @@ export function serializeMappingsCsv(rows: readonly PromotionMappingRow[]): stri
         r.channelAndroidUrl,
         r.channelTargetVerified,
         r.verificationStatus,
-        r.shlinkShortCode,
       ]
         .map(esc)
         .join(","),

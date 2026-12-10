@@ -66,7 +66,8 @@ interface RescheduleDialogProps {
 }
 
 export function RescheduleDialog({ task, account, onDone, onRescheduled }: RescheduleDialogProps) {
-  const apiAdmitted = account?.apiStatus === "admitted";
+  const isStory = task.placement === "story" || task.storySemiAuto;
+  const apiAdmitted = account?.apiStatus === "admitted" && !isStory;
   const manualEnabled = account?.manualEnabled === true;
   const [mode, setMode] = useState<PublishMode>(() =>
     task.publishMode === "api" && !apiAdmitted ? "manual" : task.publishMode,

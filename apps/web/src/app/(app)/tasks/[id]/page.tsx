@@ -31,14 +31,15 @@ export default async function TaskPage({ params }: PageProps<"/tasks/[id]">) {
     );
   }
 
-  // 账号没配置时页面照常打开，只是改期时选不了自动发帖。
-  const [account, promotion] = await Promise.all([
-    core.catalog.getChannelAccount().catch(() => null),
+  // 按任务关联的渠道账号匹配对应配置；账号没读到时页面照常打开，只是改期时选不了自动发帖。
+  const [accounts, promotion] = await Promise.all([
+    core.catalog.listChannelAccounts().catch(() => []),
     // 按普通内容发布的任务没有漏斗；读不到（例如没有发帖资格）时同样不显示入口。
     core.promotion
       .getFunnel(actor, id)
       .then((funnel) => (funnel ? { entryType: funnel.entry.type, entryCode: funnel.entry.code } : null))
       .catch(() => null),
   ]);
+  const account = accounts.find((a) => a.id === task.account.id) ?? accounts[0] ?? null;
   return <TaskDetail key={task.id} task={task} account={account} promotion={promotion} />;
 }

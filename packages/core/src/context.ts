@@ -14,6 +14,7 @@ import {
   getChannelAccount,
   getEffectiveCatalog,
   listAssets,
+  listChannelAccounts,
   SETTING_KEYS,
   setSetting,
   type UploadedAsset,
@@ -95,37 +96,28 @@ import {
   updateLlmSettings,
 } from "./llm-settings.ts";
 import {
+  type CsvImportResult,
+  type CsvPreviewResult,
+  type ExternalMetricView,
+  importStoreReportsCsv,
+  previewStoreReportsCsv,
+  saveExternalMetric,
+} from "./promotion/analytics.ts";
+import {
   createPromotionPlatform,
   ensureMasterLink,
+  getDualStoreFallbackPageData,
   getMasterLinkForContent,
-  listPromotionPlatforms,
   listPromotionMappings,
-  type MasterLinkView,
-  type PromotionMappingRow,
-  type PromotionPlatformView,
+  listPromotionPlatforms,
+  resolveDualStoreChoice,
+  resolveSmartRedirect,
   serializeMappingsCsv,
-  type ShlinkSyncResult,
-  syncShlinkVisits,
   updateMasterLinkTargets,
   updatePromotionPlatform,
   upsertChannelTarget,
   verifyMasterLink,
-  resolveSmartRedirect,
-  getDualStoreFallbackPageData,
 } from "./promotion/master-links.ts";
-import {
-  getShlinkSettings,
-  type ShlinkSettingsView,
-  pingShlink,
-  testShlinkSettings,
-  updateShlinkSettings,
-} from "./promotion/shlink-settings.ts";
-import {
-  FakeShortLinkProvider,
-  HttpShlinkProvider,
-  type ShlinkTestResult,
-  type ShortLinkProvider,
-} from "./promotion/shlink.ts";
 import {
   bindPromotion,
   getBinding,
@@ -141,7 +133,7 @@ import {
   saveStoreReport,
   setPromotionConfig,
 } from "./promotion/service.ts";
-import { confirmPublish, rescheduleTask } from "./publishing/confirm.ts";
+import { confirmBatchPublish, confirmPublish, rescheduleTask } from "./publishing/confirm.ts";
 import { correctReceipt, getPublishTask, listPublishTasks, operateTask } from "./publishing/service.ts";
 import { applyTaskEvent, pauseUnpublishedTasksForOwner } from "./tasks.ts";
 import {
@@ -179,8 +171,6 @@ export interface CoreDeps {
   now: () => Date;
   /** 上传文件的存放处。应用在启动时接入；没有接入时不能上传。 */
   assetStore: AssetStore | null;
-  /** Shlink 短链服务提供者。测试里注入假的；不注入时使用真实 HTTP 客户端。 */
-  shortLinkProvider?: ShortLinkProvider;
 }
 
 export interface Core {
@@ -264,15 +254,28 @@ export interface Core {
     verifyMasterLink(actor: Actor, raw: unknown): ReturnType<typeof verifyMasterLink>;
     /** 取某篇稿件对应的主推广链接 */
     getMasterLinkForContent(actor: Actor, contentId: string): ReturnType<typeof getMasterLinkForContent>;
-    /** 从 Shlink REST API 拉取访问事件并幂等入库；管理员或 publish:confirm 可用 */
-    syncShlinkVisits(actor: Actor, raw?: unknown): ReturnType<typeof syncShlinkVisits>;
     /** /r/[slug] 智能跳转：设备识别 → 渠道分流 → 商店直跳或双店落地页 */
-    resolveSmartRedirect(input: Parameters<typeof resolveSmartRedirect>[1]): ReturnType<typeof resolveSmartRedirect>;
+    resolveSmartRedirect(
+      input: Parameters<typeof resolveSmartRedirect>[1],
+    ): ReturnType<typeof resolveSmartRedirect>;
+    /** /promo/[trackingId] 双店选择页上的用户手动选店动作：保留原设备 OS，记录实际目标端跳转 */
+    resolveDualStoreChoice(
+      raw: unknown,
+      meta?: Parameters<typeof resolveDualStoreChoice>[2],
+    ): ReturnType<typeof resolveDualStoreChoice>;
     /** /promo/[trackingId] 双店落地页数据 */
-    getDualStoreFallbackPageData(code: string): ReturnType<typeof getDualStoreFallbackPageData>;
-    /** 全部推广链接的平铺映射（admin 导出 CSV 用） */
+    getDualStoreFallbackPageData(
+      code: string,
+      src?: string | null,
+    ): ReturnType<typeof getDualStoreFallbackPageData>;
+    /** 全部推广链接的平铺映射（查询与导出 CSV） */
     listMappings(actor: Actor): ReturnType<typeof listPromotionMappings>;
     serializeMappingsCsv: typeof serializeMappingsCsv;
+    /** 官方商店报表 CSV 预览与幂等导入（PRD 3.5.5.3） */
+    previewStoreReportsCsv(actor: Actor, raw: unknown): Promise<CsvPreviewResult>;
+    importStoreReportsCsv(actor: Actor, raw: unknown): Promise<CsvImportResult>;
+    /** 外部只读指标登记/同步（Meta Ads 币种花费、社媒原生指标、App 内业务事件） */
+    saveExternalMetric(actor: Actor, raw: unknown): Promise<ExternalMetricView>;
   };
   identity: {
     auth(): Auth;
@@ -319,18 +322,11 @@ export interface Core {
     currentLlm(): Promise<{ model: string; timeoutMs: number }>;
     /** 连通性检查（受控后台的 llm-ping）。 */
     pingLlm(): Promise<{ ok: boolean; detail?: string; model: string }>;
-    /** Shlink 短链服务的当前配置（不含密钥明文）。读取和修改都要求管理范围。 */
-    getShlink(actor: Actor): Promise<ShlinkSettingsView>;
-    /** 只传要改的项；apiKey 省略表示不变，传空字符串表示清除。 */
-    updateShlink(input: unknown, actor: Actor): Promise<ShlinkSettingsView>;
-    /** 用页面上填的值真的连接一次 Shlink，验证连得上且 API Key 有效。 */
-    testShlink(input: unknown, actor: Actor): Promise<ShlinkTestResult>;
-    /** 连通性检查（受控后台的 shlink-ping）。 */
-    pingShlink(): Promise<ShlinkTestResult>;
   };
   catalog: {
     getEffectiveCatalog(): Promise<EffectiveCatalog>;
     getChannelAccount(): Promise<ChannelAccountView | null>;
+    listChannelAccounts(): Promise<ChannelAccountView[]>;
     /** 可选素材：素材库预置的与本人上传的 */
     listAssets(ownerId: string | null): Promise<AssetView[]>;
     /** 上传已获授权的图片（幂等） */
@@ -341,6 +337,8 @@ export interface Core {
   publishing: {
     /** 确认发布：发布前检查、锁定版本、建立计划与任务（幂等） */
     confirm(actor: Actor, raw: unknown): ReturnType<typeof confirmPublish>;
+    /** V4.11.6 多目标批量确认或提交人工审批：逐目标独立锁定账号、版位、时间与渠道短链（幂等） */
+    confirmBatch(actor: Actor, raw: unknown): ReturnType<typeof confirmBatchPublish>;
     listTasks(actor: Actor, raw: unknown): ReturnType<typeof listPublishTasks>;
     getTask(actor: Actor, taskId: string): ReturnType<typeof getPublishTask>;
     /** 人工办理：开始办理、登记回执、对账、取消、恢复、检查是否到期 */
@@ -397,7 +395,6 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
     assetStore: overrides.assetStore ?? globalThis.__geoPlatformAssetStore ?? null,
   };
   const { db } = deps;
-  const provider: ShortLinkProvider = overrides.shortLinkProvider ?? new HttpShlinkProvider();
   const auth = () => getAuth();
 
   // 受控操作一律写成 async 箭头函数：权限校验失败也走 Promise 拒绝，调用方统一 try/catch 即可。
@@ -453,16 +450,19 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       listPlatforms: (includeDisabled = true) => listPromotionPlatforms(db, includeDisabled),
       createPlatform: (actor, raw) => createPromotionPlatform(db, actor, raw),
       updatePlatform: (actor, raw) => updatePromotionPlatform(db, actor, raw),
-      ensureMasterLink: (actor, raw) => ensureMasterLink(db, provider, actor, raw),
-      updateMasterLinkTargets: (actor, raw) => updateMasterLinkTargets(db, provider, actor, raw),
-      upsertChannelTarget: (actor, raw) => upsertChannelTarget(db, provider, actor, raw),
+      ensureMasterLink: (actor, raw) => ensureMasterLink(db, actor, raw),
+      updateMasterLinkTargets: (actor, raw) => updateMasterLinkTargets(db, actor, raw),
+      upsertChannelTarget: (actor, raw) => upsertChannelTarget(db, actor, raw),
       verifyMasterLink: (actor, raw) => verifyMasterLink(db, actor, raw),
       getMasterLinkForContent: (actor, contentId) => getMasterLinkForContent(db, actor, contentId),
-      syncShlinkVisits: (actor, raw) => syncShlinkVisits(db, provider, actor, raw),
       resolveSmartRedirect: (input) => resolveSmartRedirect(db, input),
-      getDualStoreFallbackPageData: (code) => getDualStoreFallbackPageData(db, code),
+      resolveDualStoreChoice: (raw, meta) => resolveDualStoreChoice(db, raw, meta),
+      getDualStoreFallbackPageData: (code, src) => getDualStoreFallbackPageData(db, code, src),
       listMappings: (actor) => listPromotionMappings(db, actor),
       serializeMappingsCsv,
+      previewStoreReportsCsv: (actor, raw) => previewStoreReportsCsv(db, actor, raw),
+      importStoreReportsCsv: (actor, raw) => importStoreReportsCsv(db, actor, raw),
+      saveExternalMetric: (actor, raw) => saveExternalMetric(db, actor, raw),
     },
     identity: {
       auth,
@@ -506,17 +506,11 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
         return { model: config.LLM_MODEL, timeoutMs: config.LLM_TIMEOUT_MS };
       },
       pingLlm: () => pingLlm(db),
-      getShlink: async (actor) => {
-        requireScope(actor, "admin");
-        return db.transaction((tx) => getShlinkSettings(tx));
-      },
-      updateShlink: (input, actor) => updateShlinkSettings(db, actor, input),
-      testShlink: (input, actor) => testShlinkSettings(db, provider, actor, input),
-      pingShlink: () => pingShlink(db, provider),
     },
     catalog: {
       getEffectiveCatalog: () => db.transaction((tx) => getEffectiveCatalog(tx)),
       getChannelAccount: () => db.transaction((tx) => getChannelAccount(tx)),
+      listChannelAccounts: () => db.transaction((tx) => listChannelAccounts(tx)),
       listAssets: (ownerId) => db.transaction((tx) => listAssets(tx, ownerId)),
       uploadAsset: (actor, raw) => uploadAsset(db, deps.assetStore, actor, raw),
       findReadableAsset: async (actor, storageKey) => {
@@ -527,6 +521,7 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
     },
     publishing: {
       confirm: (actor, raw) => confirmPublish(db, actor, raw),
+      confirmBatch: (actor, raw) => confirmBatchPublish(db, actor, raw),
       listTasks: (actor, raw) => listPublishTasks(db, actor, raw),
       getTask: (actor, taskId) => getPublishTask(db, actor, taskId),
       operateTask: (actor, taskId, raw) => operateTask(db, actor, taskId, raw),

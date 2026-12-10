@@ -12,15 +12,22 @@ import type {
   ContentDetail,
   EffectiveCatalog,
   GenerationJobView,
+  MasterLinkView,
   PromotionBindingView,
+  PromotionPlatformView,
   PublishTaskSummary,
 } from "@geo-platform/core";
 import {
+  APPROVAL_STATUS_LABELS,
   type AppPromotionConfig,
+  isVideoMimeType,
   LIMITS,
   PROMOTION_ENTRY_LABELS,
+  PROMOTION_MODE_LABELS,
   type PromotionEntryType,
+  type PromotionMode,
   PUBLISH_MODE_LABELS,
+  PUBLISH_PLACEMENT_LABELS,
   SOURCE_TYPE_LABELS,
 } from "@geo-platform/shared";
 import Link from "next/link";
@@ -28,15 +35,26 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AssetPickerDialog, licenseLabel } from "@/components/app/asset-picker-dialog";
-import { ConfirmPublishDialog, type ConfirmSchedule } from "@/components/app/confirm-publish-dialog";
+import { ConfirmPublishDialog, type ResolvedConfirmTarget } from "@/components/app/confirm-publish-dialog";
 import { CreativeIdeaDialogs } from "@/components/app/creative-idea-dialogs";
 import { cellClassName, DataTable } from "@/components/app/data-table";
 import { Notice } from "@/components/app/notice";
 import { PageHeader } from "@/components/app/page-header";
 import { Panel } from "@/components/app/panel";
-import { PromotionBindDialog, PromotionConfigDialog } from "@/components/app/promotion-bind-dialogs";
-import { PublishSettings } from "@/components/app/publish-settings";
-import { taskPill, versionPill } from "@/components/app/status-pill";
+import {
+  DerivedLinksDialog,
+  DevicePreviewDialog,
+  PlatformDictionaryDialog,
+  PromotionBindDialog,
+  PromotionConfigDialog,
+} from "@/components/app/promotion-bind-dialogs";
+import {
+  defaultPlacementForPlatform,
+  PublishSettings,
+  type PublishTargetDraft,
+  resolveTargetSchedule,
+} from "@/components/app/publish-settings";
+import { StatusPill, taskPill, versionPill } from "@/components/app/status-pill";
 import { VersionSnapshotDialog } from "@/components/app/version-snapshot-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,15 +63,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, errorMessage } from "@/lib/api-client";
 import { taskHref } from "@/lib/links";
 import { useRequestKey } from "@/lib/request-key";
-import { resolveLocalTime } from "@/lib/schedule-time";
 import { noteTaskHint } from "@/lib/task-hint";
 
 interface ContentEditorProps {
   detail: ContentDetail | null;
   assets: AssetView[];
   account: ChannelAccountView | null;
+  accounts?: ChannelAccountView[];
   tasks: PublishTaskSummary[];
   canConfirmPublish: boolean;
+  isAdmin?: boolean;
   catalog: EffectiveCatalog | null;
   /** 有没有发起 AI 生成的资格：决定“修改想法”能不能用 */
   canRequest: boolean;
@@ -63,6 +82,10 @@ interface ContentEditorProps {
   candidateJob: GenerationJobView | null;
   /** 稿件当前生效的 App 推广入口；没有就是普通内容 */
   binding: PromotionBindingView | null;
+  /** 稿件对应的唯一智能主推广链接及全平台派生地址 */
+  masterLink?: MasterLinkView | null;
+  /** 推广平台字典（7 个预置平台 + 自定义平台） */
+  platforms?: PromotionPlatformView[];
   /** 受控后台维护的 App 推广接入配置；还没配置时为空 */
   promotionConfig: AppPromotionConfig | null;
 }
@@ -72,13 +95,16 @@ interface PendingConfirm {
   code: string;
   sourceType: "manual" | "ai";
   version: NonNullable<ContentDetail["currentVersion"]>;
-  publishMode: "manual" | "api";
-  schedule: ConfirmSchedule;
+  targets: ResolvedConfirmTarget[];
   /** 确认那一刻稿件绑定的推广入口；普通内容为空 */
   promotion: {
     entryType: PromotionEntryType;
     entryCode: string;
+    mode: PromotionMode;
     integrationStatus: AppPromotionConfig["integrationStatus"];
+    masterCode: string | null;
+    configVersion: number | null;
+    verificationStatus: "pending_test" | "verified" | null;
   } | null;
 }
 
@@ -95,23 +121,28 @@ export function ContentEditor({
   detail,
   assets: initialAssets,
   account,
+  accounts,
   tasks,
   canConfirmPublish,
+  isAdmin = false,
   catalog,
   canRequest,
   pollLimitMs,
   candidateJob,
   binding,
+  masterLink = null,
+  platforms = [],
   promotionConfig,
 }: ContentEditorProps) {
   const router = useRouter();
   const [justSaved, setJustSaved] = useState(false);
-  // 上传成功的新图：页面刷新前先记在这里，选图弹窗和预览立刻能用。
+  // 上传成功的新图/视频：页面刷新前先记在这里，弹窗和预览立刻能用。
   const [uploaded, setUploaded] = useState<AssetView[]>([]);
   const [confirmRequest, setConfirmRequest] = useState<PendingConfirm | null>(null);
   const [confirmCreated, setConfirmCreated] = useState(false);
   const [failure, setFailure] = useState<ConfirmFailure | null>(null);
 
+  const availableAccounts = accounts && accounts.length > 0 ? accounts : account ? [account] : [];
   const assets = [
     ...initialAssets,
     ...uploaded.filter((asset) => !initialAssets.some((item) => item.id === asset.id)),
@@ -137,13 +168,17 @@ export function ContentEditor({
         detail={detail}
         assets={assets}
         account={account}
+        accounts={availableAccounts}
         tasks={tasks}
         canConfirmPublish={canConfirmPublish}
+        isAdmin={isAdmin}
         catalog={catalog}
         canRequest={canRequest}
         pollLimitMs={pollLimitMs}
         candidateJob={candidateJob}
         binding={binding}
+        masterLink={masterLink}
+        platforms={platforms}
         promotionConfig={promotionConfig}
         justSaved={justSaved}
         onSaved={() => setJustSaved(true)}
@@ -170,9 +205,7 @@ export function ContentEditor({
             }
           }}
           content={confirmRequest}
-          account={account}
-          publishMode={confirmRequest.publishMode}
-          schedule={confirmRequest.schedule}
+          targets={confirmRequest.targets}
           promotion={confirmRequest.promotion}
           factLabel={catalog ? `v${catalog.factVersion.versionNo}` : null}
           onFailed={(info) => {
@@ -200,13 +233,17 @@ function EditorForm({
   detail,
   assets,
   account,
+  accounts = [],
   tasks,
   canConfirmPublish,
+  isAdmin = false,
   catalog,
   canRequest,
   pollLimitMs,
   candidateJob,
   binding,
+  masterLink = null,
+  platforms = [],
   promotionConfig,
   justSaved,
   onSaved,
@@ -219,6 +256,9 @@ function EditorForm({
   const router = useRouter();
   const version = detail?.currentVersion ?? null;
   const sourceType = detail?.sourceType ?? "manual";
+  const effectiveAccounts = accounts.length > 0 ? accounts : account ? [account] : [];
+  const primaryAccount = effectiveAccounts[0] ?? null;
+
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [topic, setTopic] = useState(version?.topic ?? "");
   const [title, setTitle] = useState(version?.title ?? "");
@@ -228,24 +268,57 @@ function EditorForm({
   const [pending, setPending] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [snapshotVersion, setSnapshotVersion] = useState<{ id: string; versionNo: number } | null>(null);
-  const [mode, setMode] = useState<"manual" | "api">("manual");
-  const [scheduleType, setScheduleType] = useState<"now" | "at">("now");
-  const [localTime, setLocalTime] = useState("");
-  const [ambiguity, setAmbiguity] = useState<"earlier" | "later" | null>(null);
+  const [targets, setTargets] = useState<PublishTargetDraft[]>(() =>
+    primaryAccount
+      ? [
+          {
+            key: "target-primary",
+            accountId: primaryAccount.id,
+            placement: defaultPlacementForPlatform(primaryAccount.platform),
+            publishMode: "manual",
+            trafficType: "organic",
+            scheduleType: "now",
+            localDate: "",
+            localTime: "",
+            ambiguity: null,
+          },
+        ]
+      : [],
+  );
   const [timeErrorVisible, setTimeErrorVisible] = useState(false);
   // 新建稿件时的幂等键：同一次填写里重试都用它，不会重复建稿。
   const requestId = useRef(crypto.randomUUID());
   const settingsRef = useRef<HTMLDivElement>(null);
   const timeInputRef = useRef<HTMLInputElement>(null);
-  const [promotionDialog, setPromotionDialog] = useState<"bind" | "config" | null>(null);
+  const tasksPanelRef = useRef<HTMLDivElement>(null);
+  const [promotionDialog, setPromotionDialog] = useState<
+    "bind" | "config" | "derived" | "preview" | "platforms" | null
+  >(null);
   const [unbinding, setUnbinding] = useState(false);
   // 改回普通内容也是一份创建类请求：稿件不变时重试沿用同一个幂等键。
   const unbindRequestKey = useRequestKey();
 
-  const resolution = useMemo(
-    () => (scheduleType === "at" ? resolveLocalTime(localTime) : null),
-    [scheduleType, localTime],
-  );
+  const derivedUrlByPlatform = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const item of masterLink?.derivedLinks ?? []) {
+      map[item.sourceCode.toLowerCase()] = item.derivedUrl;
+    }
+    return map;
+  }, [masterLink]);
+
+  async function copyShortLink(label: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const helper = document.createElement("textarea");
+      helper.value = text;
+      document.body.append(helper);
+      helper.select();
+      document.execCommand("copy");
+      helper.remove();
+    }
+    toast.success(label);
+  }
 
   // 服务端把确认打回来时，把视线带回发布设置；是时间的问题就把光标放回输入框。
   useEffect(() => {
@@ -275,7 +348,7 @@ function EditorForm({
       }`;
 
   const purposeText = binding
-    ? `发布目的：App 推广 · ${PROMOTION_ENTRY_LABELS[binding.entryType]} ${binding.entryCode}`
+    ? `发布目的：App 推广 · ${masterLink ? `${masterLink.promotionCode} (v${masterLink.activeVersion.versionNo})` : `${PROMOTION_ENTRY_LABELS[binding.entryType]} ${binding.entryCode}`} · ${PROMOTION_MODE_LABELS[binding.mode]}`
     : "发布目的：普通内容 · 按原流程确认发布";
 
   const selectedAssets = assetIds
@@ -289,18 +362,20 @@ function EditorForm({
     tasks.some((task) => task.status === "paused" && task.startedAt !== null);
   const confirmBlockedReason =
     !detail || !version
-      ? "先保存草稿"
+      ? "请先保存草稿后再确认发布"
       : dirty
-        ? "有未保存的修改，先保存"
+        ? "有未保存的修改，请先保存草稿"
         : !canConfirmPublish
           ? "你的账号没有发帖资格，不能确认发布"
-          : !account
+          : effectiveAccounts.length === 0 || targets.length === 0
             ? "尚未配置发布账号"
             : selectedAssets.length === 0
-              ? "至少选一张图"
-              : openTasksBlocked
-                ? "有正在办理或结果未明的任务，先对账"
-                : null;
+              ? "请至少选择一张授权图片或一段已有视频"
+              : body.trim().length === 0
+                ? "请先填写英文正文"
+                : openTasksBlocked
+                  ? "有正在办理或结果未明的任务，请先对账"
+                  : null;
 
   // 采用新草稿会另起一个版本：有未保存的修改时先保存，免得丢掉刚改的内容。
   const ideaBlockedReason = dirty
@@ -386,57 +461,89 @@ function EditorForm({
   }
 
   function requestConfirm() {
-    if (scheduleType === "at") {
-      const ready = resolution?.kind === "unique" || (resolution?.kind === "ambiguous" && ambiguity !== null);
-      if (!ready) {
-        // 时间没填对：显示红框并把光标放回输入框，不打开确认弹窗。
-        setTimeErrorVisible(true);
-        timeInputRef.current?.focus();
+    if (!detail || !version) return;
+    const resolvedTargets: ResolvedConfirmTarget[] = [];
+    for (const target of targets) {
+      const targetAcc = effectiveAccounts.find((a) => a.id === target.accountId) ?? primaryAccount;
+      if (!targetAcc) continue;
+      if (target.scheduleType === "at") {
+        const res = resolveTargetSchedule(target);
+        const ready = res.kind === "unique" || (res.kind === "ambiguous" && target.ambiguity !== null);
+        if (!ready) {
+          setTimeErrorVisible(true);
+          settingsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+          timeInputRef.current?.focus();
+          return;
+        }
+        const chosen =
+          res.kind === "unique"
+            ? res.utc
+            : res.kind === "ambiguous"
+              ? target.ambiguity === "earlier"
+                ? res.earlier
+                : res.later
+              : null;
+        resolvedTargets.push({
+          account: targetAcc,
+          placement: target.placement,
+          storySemiAuto: target.placement === "story",
+          publishMode: target.placement === "story" ? "manual" : target.publishMode,
+          trafficType: target.trafficType,
+          schedule: {
+            type: "at",
+            localDate: res.localDate ?? target.localDate,
+            localTime: res.localTime ?? target.localTime,
+            ambiguity: res.kind === "ambiguous" ? target.ambiguity : null,
+            utc: chosen,
+          },
+          derivedUrl: derivedUrlByPlatform[targetAcc.platform.toLowerCase()] ?? null,
+        });
+      } else {
+        resolvedTargets.push({
+          account: targetAcc,
+          placement: target.placement,
+          storySemiAuto: target.placement === "story",
+          publishMode: target.placement === "story" ? "manual" : target.publishMode,
+          trafficType: target.trafficType,
+          schedule: { type: "now" },
+          derivedUrl: derivedUrlByPlatform[targetAcc.platform.toLowerCase()] ?? null,
+        });
+      }
+    }
+    if (resolvedTargets.length === 0) return;
+
+    // 单目标重复确认且同账号+版位已有未开始任务时，直接跳往原任务页提示（交互原型 MVP.repeat）
+    if (resolvedTargets.length === 1 && resolvedTargets[0]) {
+      const single = resolvedTargets[0];
+      const existing = tasks.find(
+        (task) =>
+          task.versionId === version.id &&
+          task.account.id === single.account.id &&
+          task.placement === single.placement &&
+          (["pending", "pending_manual"].includes(task.status) ||
+            (task.status === "paused" && task.startedAt === null)),
+      );
+      if (existing) {
+        noteTaskHint(existing.id, "repeat");
+        router.push(taskHref(existing.id));
         return;
       }
     }
-    if (!detail || !version) return;
-    // 这个版本已经有还没开始的任务：不再建一个，带一句提示转到原任务（交互原型 MVP.repeat）。
-    // 想换时间或方式，在任务页改期；想发不同的内容，修改稿件生成新版本后再确认。
-    const existing = tasks.find(
-      (task) =>
-        task.versionId === version.id &&
-        (["pending", "pending_manual"].includes(task.status) ||
-          (task.status === "paused" && task.startedAt === null)),
-    );
-    if (existing) {
-      noteTaskHint(existing.id, "repeat");
-      router.push(taskHref(existing.id));
-      return;
-    }
-    const chosen =
-      resolution?.kind === "unique"
-        ? resolution.utc
-        : resolution?.kind === "ambiguous"
-          ? ambiguity === "earlier"
-            ? resolution.earlier
-            : resolution.later
-          : null;
+
     onRequestConfirm({
       code: detail.code,
       sourceType,
       version,
-      publishMode: mode,
-      schedule:
-        scheduleType === "now" || !resolution
-          ? { type: "now" }
-          : {
-              type: "at",
-              localDate: resolution.localDate ?? "",
-              localTime: resolution.localTime ?? "",
-              ambiguity: resolution.kind === "ambiguous" ? ambiguity : null,
-              utc: chosen,
-            },
+      targets: resolvedTargets,
       promotion: binding
         ? {
             entryType: binding.entryType,
             entryCode: binding.entryCode,
+            mode: binding.mode,
             integrationStatus: binding.config.integrationStatus,
+            masterCode: masterLink?.promotionCode ?? null,
+            configVersion: masterLink?.activeVersion.versionNo ?? null,
+            verificationStatus: masterLink?.verificationStatus ?? null,
           }
         : null,
     });
@@ -537,33 +644,52 @@ function EditorForm({
 
               {selectedAssets.length === 0 ? (
                 <p className="rounded-r-md border-l-[3px] border-[#1668DC] bg-[#E9F2FF] px-4 py-3 text-sm">
-                  当前未选择图片
+                  当前未选择授权图片或已有视频
                 </p>
               ) : (
-                // 原型里已选的图在左，右边两行：这张图的来源，和它的许可说明。
                 <ul className="flex flex-col gap-3">
-                  {selectedAssets.map((asset) => (
-                    <li key={asset.id} className="flex items-center gap-4">
-                      {/* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */}
-                      <img
-                        src={asset.url}
-                        alt=""
-                        className="size-24 shrink-0 rounded-lg border bg-[#E9F2FF] object-cover"
-                      />
-                      <span className="min-w-0">
-                        <span className="block max-w-[460px] truncate text-sm text-foreground">
-                          {asset.licenseSource}
+                  {selectedAssets.map((asset) => {
+                    const isVideo = asset.kind === "video" || isVideoMimeType(asset.mimeType);
+                    return (
+                      <li key={asset.id} className="flex flex-wrap items-center gap-4">
+                        {isVideo ? (
+                          // biome-ignore lint/a11y/useMediaCaption: 授权成片视频预览
+                          <video
+                            src={asset.url}
+                            controls
+                            preload="metadata"
+                            className="h-24 w-40 shrink-0 rounded-lg border bg-black object-cover"
+                          />
+                        ) : (
+                          // biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定
+                          <img
+                            src={asset.url}
+                            alt=""
+                            className="size-24 shrink-0 rounded-lg border bg-[#E9F2FF] object-cover"
+                          />
+                        )}
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-1.5 text-sm text-foreground">
+                            {isVideo ? (
+                              <span className="rounded bg-[#EAF2FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1157A3]">
+                                视频
+                              </span>
+                            ) : null}
+                            <span className="max-w-[420px] truncate">{asset.licenseSource}</span>
+                          </span>
+                          <span className="block text-[13px] text-muted-foreground">
+                            {licenseLabel(asset)}
+                          </span>
                         </span>
-                        <span className="block text-[13px] text-muted-foreground">{licenseLabel(asset)}</span>
-                      </span>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
 
               <div className="flex flex-wrap items-center gap-3">
                 <Button variant="outline" onClick={() => setPickerOpen(true)}>
-                  选择或上传授权图片
+                  选择或上传授权图片 / 视频
                 </Button>
               </div>
               {locked && dirty ? (
@@ -575,63 +701,79 @@ function EditorForm({
           </Panel>
 
           {detail && (
-            <Panel title="版本与发布证据">
-              <DataTable head={["版本", "标题", "确认", "操作"]}>
-                {detail.versions.map((item) => (
-                  <tr key={item.id}>
-                    <td className={cellClassName("w-16")}>v{item.versionNo}</td>
-                    <td className={cellClassName("max-w-[420px] truncate")}>{item.title || "（无标题）"}</td>
-                    <td className={cellClassName()}>{versionPill(item.status, sourceType)}</td>
-                    <td className={cellClassName()}>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setSnapshotVersion({ id: item.id, versionNo: item.versionNo })}
-                      >
-                        查看快照
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </DataTable>
-              <DataTable
-                className="mt-5"
-                head={["任务", "锁定版本", "状态", "操作"]}
-                empty={tasks.length === 0 ? "暂无发布任务" : undefined}
-              >
-                {tasks.map((task) => (
-                  <tr key={task.id}>
-                    <td className={cellClassName("w-28")}>{task.code}</td>
-                    <td className={cellClassName("w-32")}>
-                      v{task.versionNo} · {PUBLISH_MODE_LABELS[task.publishMode]}
-                    </td>
-                    <td className={cellClassName()}>{taskPill(task.status)}</td>
-                    <td className={cellClassName()}>
-                      <span className="flex items-center gap-3">
+            <div ref={tasksPanelRef}>
+              <Panel title="版本与发布证据">
+                <DataTable head={["版本", "标题", "确认", "操作"]}>
+                  {detail.versions.map((item) => (
+                    <tr key={item.id}>
+                      <td className={cellClassName("w-16")}>v{item.versionNo}</td>
+                      <td className={cellClassName("max-w-[420px] truncate")}>
+                        {item.title || "（无标题）"}
+                      </td>
+                      <td className={cellClassName()}>{versionPill(item.status, sourceType)}</td>
+                      <td className={cellClassName()}>
                         <Button
                           variant="outline"
                           size="sm"
-                          render={<Link href={taskHref(task.id)} />}
-                          nativeButton={false}
+                          onClick={() => setSnapshotVersion({ id: item.id, versionNo: item.versionNo })}
                         >
-                          回查任务
+                          查看快照
                         </Button>
-                        {task.receipt?.postUrl && /^https?:\/\//.test(task.receipt.postUrl) ? (
-                          <a
-                            href={task.receipt.postUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[#095DC2] hover:underline"
+                      </td>
+                    </tr>
+                  ))}
+                </DataTable>
+                <DataTable
+                  className="mt-5"
+                  head={["任务", "目标平台 / 版位", "锁定版本", "状态 / 审批", "操作"]}
+                  empty={tasks.length === 0 ? "暂无发布任务" : undefined}
+                >
+                  {tasks.map((task) => (
+                    <tr key={task.id}>
+                      <td className={cellClassName("w-24 whitespace-nowrap")}>{task.code}</td>
+                      <td className={cellClassName("whitespace-nowrap text-xs")}>
+                        {task.account.displayName} · {PUBLISH_PLACEMENT_LABELS[task.placement]}
+                      </td>
+                      <td className={cellClassName("w-28 whitespace-nowrap")}>
+                        v{task.versionNo} · {PUBLISH_MODE_LABELS[task.publishMode]}
+                      </td>
+                      <td className={cellClassName("whitespace-nowrap")}>
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {taskPill(task.status)}
+                          {task.approvalStatus !== "approved" ? (
+                            <StatusPill tone={task.approvalStatus === "rejected" ? "danger" : "info"}>
+                              {APPROVAL_STATUS_LABELS[task.approvalStatus]}
+                            </StatusPill>
+                          ) : null}
+                        </span>
+                      </td>
+                      <td className={cellClassName()}>
+                        <span className="flex items-center gap-3">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            render={<Link href={taskHref(task.id)} />}
+                            nativeButton={false}
                           >
-                            原帖 ↗
-                          </a>
-                        ) : null}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </DataTable>
-            </Panel>
+                            回查任务
+                          </Button>
+                          {task.receipt?.postUrl && /^https?:\/\//.test(task.receipt.postUrl) ? (
+                            <a
+                              href={task.receipt.postUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#095DC2] hover:underline"
+                            >
+                              原帖 ↗
+                            </a>
+                          ) : null}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </DataTable>
+              </Panel>
+            </div>
           )}
         </div>
 
@@ -710,37 +852,19 @@ function EditorForm({
             )}
           </Panel>
 
-          {canConfirmPublish && account ? (
+          {canConfirmPublish && effectiveAccounts.length > 0 ? (
             <div className="flex flex-col gap-4" ref={settingsRef}>
               <PublishSettings
-                account={account}
-                mode={mode}
-                onModeChange={(value) => {
-                  setMode(value);
-                  onFailureHandled();
-                }}
-                scheduleType={scheduleType}
-                onScheduleTypeChange={(value) => {
-                  setScheduleType(value);
-                  setAmbiguity(null);
+                accounts={effectiveAccounts}
+                targets={targets}
+                onTargetsChange={(next) => {
+                  setTargets(next);
                   setTimeErrorVisible(false);
                   onFailureHandled();
                 }}
-                localTime={localTime}
-                onLocalTimeChange={(value) => {
-                  setLocalTime(value);
-                  setAmbiguity(null);
-                  setTimeErrorVisible(false);
-                  onFailureHandled();
-                }}
-                resolution={resolution ?? resolveLocalTime("")}
-                ambiguity={ambiguity}
-                onAmbiguityChange={(value) => {
-                  setAmbiguity(value);
-                  onFailureHandled();
-                }}
+                derivedUrlByPlatform={derivedUrlByPlatform}
                 timeErrorVisible={timeErrorVisible || failure?.ambiguous === true}
-                inputRef={timeInputRef}
+                firstDateInputRef={timeInputRef}
               />
               {failure && !failure.ambiguous ? (
                 <Notice tone="danger" className="shadow-sm">
@@ -751,11 +875,30 @@ function EditorForm({
             </div>
           ) : null}
 
-          {/* 发布目的（交互原型 274-360“P0 · 发布目的选择”）。 */}
-          <div className="flex flex-col gap-2">
-            <p className="text-sm font-bold">P0 · 发布目的选择</p>
+          {/* 发布目的与全平台专属推广地址（交互原型 274-360 / 386-2 / 452-9）。 */}
+          <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-bold">P0 · 发布目的与智能推广短链</p>
+              {isAdmin ? (
+                <div className="flex items-center gap-2.5 text-xs">
+                  <button
+                    type="button"
+                    className="text-[#095DC2] hover:underline"
+                    onClick={() => setPromotionDialog("config")}
+                  >
+                    推广配置
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[#095DC2] hover:underline"
+                    onClick={() => setPromotionDialog("platforms")}
+                  >
+                    平台字典
+                  </button>
+                </div>
+              ) : null}
+            </div>
             <div className="grid grid-cols-2 gap-2">
-              {/* 不能确认时按钮是灰的，原因写在悬停提示里。 */}
               <span title={unbinding ? "正在改回普通内容" : "按原流程确认发布"}>
                 <Button
                   variant={binding ? "outline" : "default"}
@@ -767,7 +910,7 @@ function EditorForm({
                   普通内容
                 </Button>
               </span>
-              <span title={!detail || !version ? "先保存草稿，再选择 App 推广" : "绑定 App 推广入口"}>
+              <span title={!detail || !version ? "先保存草稿，再选择 App 推广" : "绑定双店与生成主链接"}>
                 <Button
                   variant={binding ? "default" : "outline"}
                   className="w-full"
@@ -780,20 +923,137 @@ function EditorForm({
               </span>
             </div>
             {binding ? (
-              <p className="text-xs text-muted-foreground">
-                {PROMOTION_ENTRY_LABELS[binding.entryType]} {binding.entryCode}
-                ，确认发布时锁定到任务上；已发布的任务不受之后修改的影响。
-              </p>
+              <div className="flex flex-col gap-2.5 rounded-md bg-[#F2F7FF] p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <p className="font-bold text-[#17233D]">
+                    {masterLink
+                      ? `${masterLink.promotionCode} · 配置 v${masterLink.activeVersion.versionNo}`
+                      : `${PROMOTION_ENTRY_LABELS[binding.entryType]} ${binding.entryCode}`}
+                  </p>
+                  {masterLink ? (
+                    <StatusPill tone={masterLink.verificationStatus === "verified" ? "success" : "danger"}>
+                      {masterLink.verificationStatus === "verified" ? "试跳已核验" : "待双端试跳核验"}
+                    </StatusPill>
+                  ) : null}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  追踪编号：{masterLink?.trackingId ?? binding.entryCode} ·{" "}
+                  {PROMOTION_MODE_LABELS[binding.mode]}
+                </p>
+                {masterLink ? (
+                  <>
+                    <div className="flex flex-col gap-1.5 rounded border border-[#DBE7F8] bg-white p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#1D406B]">
+                          各平台专属短链（{masterLink.derivedLinks.length}）
+                        </span>
+                        <button
+                          type="button"
+                          className="text-[11px] font-medium text-[#095DC2] hover:underline"
+                          onClick={() => {
+                            const lines = masterLink.derivedLinks
+                              .map((d) => `${d.displayName}：${d.derivedUrl}`)
+                              .join("\n");
+                            void copyShortLink(
+                              `已复制全部 ${masterLink.derivedLinks.length} 个平台专属短链`,
+                              lines,
+                            );
+                          }}
+                        >
+                          复制全部
+                        </button>
+                      </div>
+                      <ul className="flex max-h-44 flex-col gap-1 overflow-y-auto pr-0.5">
+                        {masterLink.derivedLinks.map((item) => (
+                          <li
+                            key={item.sourceCode}
+                            className="flex items-center justify-between gap-1.5 rounded bg-[#F7FAFF] px-2 py-1"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[11px] font-medium text-[#17233D]">
+                                {item.displayName}
+                              </span>
+                              <code className="block truncate font-mono text-[10px] text-[#0F3D7A]">
+                                {item.derivedUrl}
+                              </code>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyShortLink(`已复制 ${item.displayName} 专属推广短链`, item.derivedUrl)
+                              }
+                              className="shrink-0 rounded border border-[#C8DAF0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1157A3] hover:bg-[#EAF2FF]"
+                            >
+                              复制
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant={masterLink.verificationStatus === "verified" ? "outline" : "default"}
+                        onClick={() => setPromotionDialog("preview")}
+                      >
+                        {masterLink.verificationStatus === "verified" ? "双端试跳预览" : "去试跳并核验"}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setPromotionDialog("bind")}>
+                        双店配置
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setPromotionDialog("derived")}>
+                        展开详情
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">
+                    确认发布时锁定到任务上；已发布的任务不受之后修改的影响。
+                  </p>
+                )}
+              </div>
             ) : null}
           </div>
         </div>
       </div>
 
-      {/* 底部操作栏（交互原型 274-360“编辑器操作”）：左边写明发布目的，右边是保存和确认发布。 */}
+      {/* 底部操作栏（交互原型 274-360“编辑器操作”）：左边写明发布目的，右边直观写出未就绪原因与一键处理动作。 */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#DCE4EF] bg-white shadow-[0_-6px_16px_rgba(23,35,61,0.08)] md:left-[215px]">
-        <div className="flex h-[65px] items-center justify-between gap-4 px-4 md:px-7">
+        <div className="flex min-h-[65px] flex-wrap items-center justify-between gap-3 px-4 py-2 md:px-7">
           <p className="text-[13px] text-[#1A2940]">{purposeText}</p>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            {confirmBlockedReason ? (
+              <div className="flex items-center gap-2 rounded-md border border-[#F0D5C8] bg-[#FFF6F2] px-2.5 py-1 text-xs text-[#9A3927]">
+                <span>{confirmBlockedReason}</span>
+                {!detail || !version || dirty ? (
+                  <button
+                    type="button"
+                    onClick={() => void save()}
+                    disabled={pending}
+                    className="font-bold text-[#095DC2] hover:underline"
+                  >
+                    立即保存
+                  </button>
+                ) : selectedAssets.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(true)}
+                    className="font-bold text-[#095DC2] hover:underline"
+                  >
+                    去选素材
+                  </button>
+                ) : openTasksBlocked ? (
+                  <button
+                    type="button"
+                    onClick={() => tasksPanelRef.current?.scrollIntoView({ behavior: "smooth" })}
+                    className="font-bold text-[#095DC2] hover:underline"
+                  >
+                    查看任务
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <Button
               variant="link"
               className="text-[#1677FF] hover:no-underline disabled:text-muted-foreground"
@@ -802,16 +1062,13 @@ function EditorForm({
             >
               {pending ? "保存中…" : "保存草稿"}
             </Button>
-            <span title={confirmBlockedReason ?? "确认发布"}>
-              {/* 不能确认时按钮是灰的，原因写在悬停提示里。 */}
-              <Button
-                onClick={requestConfirm}
-                disabled={confirmBlockedReason !== null}
-                className="min-w-[128px] disabled:bg-[#F1F3F8] disabled:text-[#64758B] disabled:opacity-100"
-              >
-                确认发布
-              </Button>
-            </span>
+            <Button
+              onClick={requestConfirm}
+              disabled={confirmBlockedReason !== null}
+              className="min-w-[128px] disabled:bg-[#F1F3F8] disabled:text-[#64758B] disabled:opacity-100"
+            >
+              {targets.length > 1 ? `确认发布（${targets.length} 个目标）` : "确认发布"}
+            </Button>
           </div>
         </div>
       </div>
@@ -843,10 +1100,45 @@ function EditorForm({
           }}
           contentId={detail.id}
           binding={binding}
+          masterLink={masterLink}
           config={promotionConfig}
-          // 绑定后重新读取：右侧的发布目的和底部操作栏跟着更新。
           onBound={() => router.refresh()}
           onShowConfig={() => setPromotionDialog("config")}
+          onShowDerived={() => setPromotionDialog("derived")}
+        />
+      ) : null}
+      {promotionDialog === "derived" && masterLink ? (
+        <DerivedLinksDialog
+          onOpenChange={(next) => {
+            if (!next) setPromotionDialog(null);
+          }}
+          masterLink={masterLink}
+          isAdmin={isAdmin}
+          onOpenBind={() => setPromotionDialog("bind")}
+          onOpenPreview={() => setPromotionDialog("preview")}
+          onOpenPlatforms={() => setPromotionDialog("platforms")}
+        />
+      ) : null}
+      {promotionDialog === "preview" && masterLink ? (
+        <DevicePreviewDialog
+          onOpenChange={(next) => {
+            if (!next) setPromotionDialog(null);
+          }}
+          masterLink={masterLink}
+          platforms={platforms}
+          canVerify={canConfirmPublish}
+          onVerified={() => router.refresh()}
+          onBack={() => setPromotionDialog("derived")}
+        />
+      ) : null}
+      {promotionDialog === "platforms" ? (
+        <PlatformDictionaryDialog
+          onOpenChange={(next) => {
+            if (!next) setPromotionDialog(null);
+          }}
+          platforms={platforms}
+          onChanged={() => router.refresh()}
+          onBack={masterLink ? () => setPromotionDialog("derived") : undefined}
         />
       ) : null}
       {promotionDialog === "config" ? (
@@ -855,9 +1147,10 @@ function EditorForm({
             if (!next) setPromotionDialog(null);
           }}
           config={promotionConfig}
-          entryCode={binding?.entryCode ?? null}
-          // 从绑定弹窗进来的，“返回”回到绑定弹窗。
-          onBack={() => setPromotionDialog("bind")}
+          entryCode={masterLink?.trackingId ?? binding?.entryCode ?? null}
+          isAdmin={isAdmin}
+          onSaved={() => router.refresh()}
+          onBack={detail ? () => setPromotionDialog("bind") : undefined}
         />
       ) : null}
       <VersionSnapshotDialog

@@ -1,11 +1,14 @@
-// 发前双端试跳核验：管理员确认已在 iOS/Android 上亲自试跳，状态改为 verified。
+// 发前双端试跳核验：确认已在双端试跳，状态改为 verified（PRD 3.5.5.1 #7）。
 import { getCore } from "@geo-platform/core";
-import type { PageProps } from "next/types";
-import { apiRoute } from "@/lib/server/http";
+import { apiRoute, uuidParam } from "@/lib/server/http";
 
-export const POST = apiRoute({
+export const POST = apiRoute<{ id: string }>({
   handler: async ({ actor, body, params }) => {
-    const { id } = await (params as PageProps<"/api/v1/promotion/master-links/[id]/verify">["params"]);
-    return getCore().promotion.verifyMasterLink(actor, { ...body, masterLinkId: id });
+    const masterLinkId = uuidParam(params.id, "主推广链接编号");
+    const payload =
+      typeof body === "object" && body !== null
+        ? { ...(body as Record<string, unknown>), masterLinkId }
+        : body;
+    return getCore().promotion.verifyMasterLink(actor, payload);
   },
 });

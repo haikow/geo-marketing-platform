@@ -1,7 +1,12 @@
-// “上传授权图片”这一步的几条判断，不依赖页面，单独放一个文件方便测试。
-// 交互原型里这一步有三个状态：上传授权图片 → 上传处理中 → 图片许可校验失败。
+// “上传授权图片 / 已有视频”这一步的几条判断，不依赖页面，单独放一个文件方便测试。
+// 交互原型里这一步有三个状态：上传授权素材 → 上传处理中 → 素材许可校验失败。
 
-import { ASSET_MAX_BYTES, assetMimeTypes } from "@geo-platform/shared";
+import {
+  ASSET_MAX_BYTES,
+  assetMimeTypes,
+  isVideoMimeType,
+  VIDEO_ASSET_MAX_BYTES,
+} from "@geo-platform/shared";
 
 /** 上传这一步停在哪 */
 export type UploadStage = "form" | "uploading" | "failed";
@@ -15,7 +20,7 @@ export interface UploadDraft {
   validUntil: string;
 }
 
-/** 检查出来的问题。license 为 true 的是许可没登记好，按原型换成“图片许可校验失败”；其余直接在表单里提示。 */
+/** 检查出来的问题。license 为 true 的是许可没登记好，按原型换成“素材许可校验失败”；其余直接在表单里提示。 */
 export interface UploadProblem {
   license: boolean;
   message: string;
@@ -28,19 +33,27 @@ export interface UploadProblem {
  */
 export function findUploadProblem(draft: UploadDraft, today: string): UploadProblem | null {
   const file = draft.file;
-  if (!file) return { license: false, message: "请选择图片文件" };
+  if (!file) return { license: false, message: "请选择图片或视频文件" };
   if (!(assetMimeTypes as readonly string[]).includes(file.type)) {
-    return { license: false, message: "仅支持 JPG、PNG、WebP 图片" };
+    return { license: false, message: "仅支持 JPG、PNG、WebP 图片或 MP4、WebM、MOV 视频" };
   }
-  if (file.size > ASSET_MAX_BYTES) {
-    return { license: false, message: `图片不能超过 ${ASSET_MAX_BYTES / 1024 / 1024} MB` };
+  const isVideo = isVideoMimeType(file.type);
+  const maxBytes = isVideo ? VIDEO_ASSET_MAX_BYTES : ASSET_MAX_BYTES;
+  if (file.size > maxBytes) {
+    return {
+      license: false,
+      message: `${isVideo ? "视频" : "图片"}不能超过 ${maxBytes / 1024 / 1024} MB`,
+    };
   }
   if (!draft.licenseSource.trim()) return { license: false, message: "请填写许可来源" };
   if (!draft.longTerm && !draft.validUntil) {
     return { license: true, message: "请补齐有效期或明确长期授权，已选文件保留。" };
   }
   if (!draft.longTerm && draft.validUntil < today) {
-    return { license: true, message: "图片许可已过期，请更换图片。" };
+    return {
+      license: true,
+      message: isVideo ? "视频许可已过期，请更换视频。" : "图片许可已过期，请更换图片。",
+    };
   }
   return null;
 }
@@ -48,5 +61,5 @@ export function findUploadProblem(draft: UploadDraft, today: string): UploadProb
 /** 标题跟着状态走。 */
 export function uploadTitle(stage: UploadStage): string {
   if (stage === "uploading") return "上传处理中";
-  return stage === "failed" ? "图片许可校验失败" : "上传授权图片";
+  return stage === "failed" ? "素材许可校验失败" : "上传授权图片 / 视频";
 }

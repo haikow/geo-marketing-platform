@@ -94,7 +94,7 @@ export function AppShell({ employee, account, brandName, canViewOverview, childr
     <div className="flex min-h-svh flex-1 flex-col md:flex-row">
       <aside className="bg-sidebar text-sidebar-foreground md:w-[215px] md:shrink-0">
         <div className="flex h-16 items-center justify-between pr-3 pl-4">
-          <Link href="/" className="min-w-0 hover:opacity-90">
+          <Link href={canViewOverview ? "/overview" : "/"} className="min-w-0 hover:opacity-90">
             <span className="block truncate text-xl leading-tight font-bold text-white">
               GEO 智能营销中台
             </span>

@@ -56,6 +56,9 @@ export const publishPlanTable = pgTable(
     accountId: uuid("account_id")
       .notNull()
       .references(() => channelAccountTable.id),
+    placement: text("placement").notNull().default("feed"),
+    trafficType: text("traffic_type").notNull().default("organic"),
+    storySemiAuto: boolean("story_semi_auto").notNull().default(false),
     publishMode: publishModeEnum("publish_mode").notNull(),
     scheduleType: scheduleTypeEnum("schedule_type").notNull(),
     /** 当地日期与时间，原样保存；UTC 同时保存。 */
@@ -94,6 +97,13 @@ export const publishTaskTable = pgTable(
     accountId: uuid("account_id")
       .notNull()
       .references(() => channelAccountTable.id),
+    placement: text("placement").notNull().default("feed"),
+    trafficType: text("traffic_type").notNull().default("organic"),
+    storySemiAuto: boolean("story_semi_auto").notNull().default(false),
+    approvalStatus: text("approval_status").notNull().default("approved"),
+    approvalNote: text("approval_note").notNull().default(""),
+    approvedBy: text("approved_by"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
     publishMode: publishModeEnum("publish_mode").notNull(),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     status: taskStatusEnum("status").notNull().default("pending"),
@@ -121,8 +131,8 @@ export const publishTaskTable = pgTable(
       .notNull(),
   },
   (t) => [
-    // 版本 + 账号 + 场次（计划）识别重复请求。
-    uniqueIndex("publish_task_version_account_plan_uq").on(t.versionId, t.accountId, t.planId),
+    // 版本 + 账号 + 版位 + 场次（计划）识别重复请求，允许同账号不同版位（如 Story 与 Reels）并存。
+    uniqueIndex("publish_task_version_account_plan_uq").on(t.versionId, t.accountId, t.placement, t.planId),
     index("publish_task_content_idx").on(t.contentId),
     index("publish_task_status_schedule_idx").on(t.status, t.scheduledAt),
   ],

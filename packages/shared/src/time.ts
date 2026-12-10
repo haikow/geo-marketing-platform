@@ -134,7 +134,7 @@ export const MS_PER_HOUR = HOUR;
 
 // ───── P0 多周期统计与同比环比窗口（PRD 3.2.7、4.5.4）─────
 
-export const overviewPeriodTypes = ["day", "week", "month", "year", "custom"] as const;
+export const overviewPeriodTypes = ["recent", "day", "week", "month", "year", "custom"] as const;
 export type OverviewPeriodType = (typeof overviewPeriodTypes)[number];
 
 export interface ComparisonRange {
@@ -194,8 +194,41 @@ function parseYmdParts(ymd: string): { year: number; month: number; day: number 
   return { year, month, day };
 }
 
+export function isValidYmd(ymd: string): boolean {
+  return parseYmdParts(ymd) !== null;
+}
+
+/** 上海自然日区间 [startDay 00:00, endDay+1 00:00) 的 UTC 半开边界；用于任务页等支持未来日期的区间筛选。 */
+export function businessDateSpan(startDay: string, endDay: string): { start: Date; end: Date } | null {
+  if (!isValidYmd(startDay) || !isValidYmd(endDay) || endDay < startDay) return null;
+  const s = businessDayRange(startDay);
+  const e = businessDayRange(endDay);
+  if (!s || !e) return null;
+  return { start: s.start, end: e.end };
+}
+
+function mustParseYmd(ymd: string): { year: number; month: number; day: number } {
+  const parsed = parseYmdParts(ymd);
+  if (!parsed) throw new Error(`非法日期: ${ymd}`);
+  return parsed;
+}
+
+function mustDayRange(ymd: string): { start: Date; end: Date } {
+  const range = businessDayRange(ymd);
+  if (!range) throw new Error(`非法自然日窗口: ${ymd}`);
+  return range;
+}
+
 function formatYmdParts(year: number, month: number, day: number): string {
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function minYmd(a: string, b: string): string {
+  return a.localeCompare(b) <= 0 ? a : b;
+}
+
+function maxYmd(a: string, b: string): string {
+  return a.localeCompare(b) >= 0 ? a : b;
 }
 
 export function addDaysYmd(ymd: string, delta: number): string {
@@ -258,7 +291,14 @@ function buildComparison(startDay: string, endDay: string): ComparisonRange {
   const startRange = businessDayRange(startDay);
   const endRange = businessDayRange(endDay);
   if (!startRange || !endRange) {
-    return { startDay: null, endDay: null, start: null, end: null, comparable: false, reason: "对比窗口无效" };
+    return {
+      startDay: null,
+      endDay: null,
+      start: null,
+      end: null,
+      comparable: false,
+      reason: "对比窗口无效",
+    };
   }
   return {
     startDay,
@@ -303,25 +343,31 @@ export function resolvePeriodWindow(
     startDay = addDaysYmd(anchorDay, -(wd - 1));
     endDay = addDaysYmd(startDay, 6);
   } else if (periodType === "month") {
-    const p = parseYmdParts(anchorDay)!;
+    const p = mustParseYmd(anchorDay);
     startDay = formatYmdParts(p.year, p.month, 1);
     endDay = formatYmdParts(p.year, p.month, daysInMonth(p.year, p.month));
   } else if (periodType === "year") {
-    const p = parseYmdParts(anchorDay)!;
+    const p = mustParseYmd(anchorDay);
     startDay = formatYmdParts(p.year, 1, 1);
     endDay = formatYmdParts(p.year, 12, 31);
+  } else if (periodType === "recent") {
+    endDay = todayDay;
+    startDay = addDaysYmd(todayDay, -6);
   } else {
-    // custom: 默认最近 7 个自然日（含今日）
+    // custom: 默认最近 7 个自然日（含今日）；V4.11.6 运营总览自定义日期不允许晚于今天的结束日期
     endDay = options.end ?? todayDay;
     startDay = options.start ?? addDaysYmd(endDay, -6);
     if (!parseYmdParts(startDay) || !parseYmdParts(endDay)) {
-      return { error: "自定义日期格式应为 YYYY-MM-DD" };
+      return { error: "请选择完整、有效的开始日期和结束日期" };
     }
     if (endDay < startDay) {
       return { error: "结束日期不能早于开始日期" };
     }
-    if (diffDaysInclusive(startDay, endDay) > 366) {
-      return { error: "自定义区间最多查询 366 天" };
+    if (endDay > todayDay) {
+      return { error: "运营总览的结束日期不能晚于今天" };
+    }
+    if (diffDaysInclusive(startDay, endDay) > 366 * 5) {
+      return { error: "自定义区间最多查询 5 年范围" };
     }
   }
 
@@ -335,17 +381,19 @@ export function resolvePeriodWindow(
   const totalDays = diffDaysInclusive(startDay, endDay);
   const elapsedDays = diffDaysInclusive(effectiveStartDay, effectiveEndDay);
 
-  const startRange = businessDayRange(effectiveStartDay)!;
-  const endRange = businessDayRange(effectiveEndDay)!;
+  const startRange = mustDayRange(effectiveStartDay);
+  const endRange = mustDayRange(effectiveEndDay);
 
   // 趋势粒度：单日、周、月及不超过 62 天的自定义区间按日；年及超过 62 天的区间按月
   const granularity: "day" | "month" =
-    periodType === "year" || (periodType === "custom" && totalDays > 62) ? "month" : "day";
+    periodType === "year" || ((periodType === "custom" || periodType === "recent") && totalDays > 62)
+      ? "month"
+      : "day";
 
   const buckets: PeriodBucket[] = [];
   if (granularity === "day") {
     for (let cursor = startDay; cursor <= endDay; cursor = addDaysYmd(cursor, 1)) {
-      const r = businessDayRange(cursor)!;
+      const r = mustDayRange(cursor);
       buckets.push({
         key: cursor,
         label: cursor.slice(5),
@@ -357,19 +405,19 @@ export function resolvePeriodWindow(
       });
     }
   } else {
-    const sp = parseYmdParts(startDay)!;
-    const ep = parseYmdParts(endDay)!;
+    const sp = mustParseYmd(startDay);
+    const ep = mustParseYmd(endDay);
     let y = sp.year;
     let m = sp.month;
     while (y < ep.year || (y === ep.year && m <= ep.month)) {
       const mStart = formatYmdParts(y, m, 1);
       const mEnd = formatYmdParts(y, m, daysInMonth(y, m));
-      const bStart = mStart < startDay ? startDay : mStart;
-      const bEnd = mEnd > endDay ? endDay : mEnd;
+      const bStart = maxYmd(mStart, startDay);
+      const bEnd = minYmd(mEnd, endDay);
       const future = bStart > todayDay;
-      const cappedEnd = bEnd > todayDay ? todayDay : bEnd;
-      const rStart = businessDayRange(bStart)!;
-      const rEnd = businessDayRange(future ? bStart : cappedEnd)!;
+      const cappedEnd = minYmd(bEnd, todayDay);
+      const rStart = mustDayRange(bStart);
+      const rEnd = mustDayRange(future ? bStart : cappedEnd);
       buckets.push({
         key: `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`,
         label: `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`,
@@ -394,9 +442,11 @@ export function resolvePeriodWindow(
   if (periodType === "day") {
     const prevDay = addDaysYmd(effectiveStartDay, -1);
     prev = buildComparison(prevDay, prevDay);
-    const p = parseYmdParts(effectiveStartDay)!;
+    const p = mustParseYmd(effectiveStartDay);
     const yoyCandidate = formatYmdParts(p.year - 1, p.month, p.day);
-    yoy = parseYmdParts(yoyCandidate) ? buildComparison(yoyCandidate, yoyCandidate) : incomparable("去年无对应闰日");
+    yoy = parseYmdParts(yoyCandidate)
+      ? buildComparison(yoyCandidate, yoyCandidate)
+      : incomparable("去年无对应闰日");
   } else if (periodType === "week") {
     const prevStart = addDaysYmd(startDay, -7);
     const prevEnd = isIncomplete ? addDaysYmd(prevStart, elapsedDays - 1) : addDaysYmd(prevStart, 6);
@@ -410,7 +460,7 @@ export function resolvePeriodWindow(
       yoy = buildComparison(yoyStart, yoyEnd);
     }
   } else if (periodType === "month") {
-    const sp = parseYmdParts(startDay)!;
+    const sp = mustParseYmd(startDay);
     const prevYear = sp.month === 1 ? sp.year - 1 : sp.year;
     const prevMonth = sp.month === 1 ? 12 : sp.month - 1;
     const prevMonthDays = daysInMonth(prevYear, prevMonth);
@@ -431,25 +481,27 @@ export function resolvePeriodWindow(
       yoy = buildComparison(yoyStart, yoyEnd);
     }
   } else if (periodType === "year") {
-    const sp = parseYmdParts(startDay)!;
+    const sp = mustParseYmd(startDay);
     const prevYear = sp.year - 1;
     const prevStart = formatYmdParts(prevYear, 1, 1);
     const prevYearDays = daysInMonth(prevYear, 2) === 29 ? 366 : 365;
     if (isIncomplete && elapsedDays > prevYearDays) {
       prev = incomparable("上年天数少于本年已过天数，同进度不可比");
     } else {
-      const prevEnd = isIncomplete ? addDaysYmd(prevStart, elapsedDays - 1) : formatYmdParts(prevYear, 12, 31);
+      const prevEnd = isIncomplete
+        ? addDaysYmd(prevStart, elapsedDays - 1)
+        : formatYmdParts(prevYear, 12, 31);
       prev = buildComparison(prevStart, prevEnd);
     }
     // 年视图仅展示较上年，不重复同比
     yoy = null;
   } else {
-    // custom: 相邻等长历史区间；同比要求起止日期在去年均有有效日历日
+    // recent / custom: 相邻等长历史区间；同比要求起止日期在去年均有有效日历日
     const prevEnd = addDaysYmd(effectiveStartDay, -1);
     const prevStart = addDaysYmd(prevEnd, -(elapsedDays - 1));
     prev = buildComparison(prevStart, prevEnd);
-    const sp = parseYmdParts(effectiveStartDay)!;
-    const ep = parseYmdParts(effectiveEndDay)!;
+    const sp = mustParseYmd(effectiveStartDay);
+    const ep = mustParseYmd(effectiveEndDay);
     const yoyStart = formatYmdParts(sp.year - 1, sp.month, sp.day);
     const yoyEnd = formatYmdParts(ep.year - 1, ep.month, ep.day);
     yoy =

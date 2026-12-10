@@ -196,6 +196,13 @@ describe("原帖链接里的账号", () => {
     expect(accountInPostUrl("instagram", "https://www.instagram.com/Aigutta.demo/p/ABC123/")).toBe(
       "aigutta.demo",
     );
+    expect(accountInPostUrl("instagram", "https://www.instagram.com/stories/Aigutta.demo/123456789/")).toBe(
+      "aigutta.demo",
+    );
+    expect(accountInPostUrl("facebook", "https://www.facebook.com/aigutta.page/posts/12345")).toBe(
+      "aigutta.page",
+    );
+    expect(accountInPostUrl("x", "https://x.com/Aigutta_US/status/1899999999")).toBe("aigutta_us");
     expect(accountInPostUrl("instagram", "https://www.instagram.com/p/ABC123/?img_index=2")).toBeNull();
     expect(accountInPostUrl("instagram", "https://www.instagram.com/reel/ABC123/")).toBeNull();
     expect(accountInPostUrl("instagram", "https://www.instagram.com/share/p/ABC123/")).toBeNull();

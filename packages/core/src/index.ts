@@ -64,6 +64,24 @@ export {
 export type { BotTokenView } from "./identity/tokens.ts";
 export type { LlmSettingsView, LlmTestResult } from "./llm-settings.ts";
 export type {
+  CsvImportResult,
+  CsvPreviewResult,
+  CsvPreviewRow,
+  ExternalMetricView,
+  OverviewContentRankRow,
+  OverviewOsDistributionView,
+  OverviewPlatformRankRow,
+  OverviewUnrecognizedRow,
+  OverviewZone1View,
+  SyncStateView,
+} from "./promotion/analytics.ts";
+export type {
+  ChannelTargetView,
+  MasterLinkView,
+  PromotionMappingRow,
+  PromotionPlatformView,
+} from "./promotion/master-links.ts";
+export type {
   PromotionBindingView,
   PromotionCampaignView,
   PromotionEventView,
@@ -72,21 +90,13 @@ export type {
   StoreReportView,
 } from "./promotion/service.ts";
 export type {
-  ChannelTargetView,
-  MasterLinkView,
-  PromotionMappingRow,
-  PromotionPlatformView,
-  ShlinkSyncResult,
-} from "./promotion/master-links.ts";
-export type { ShlinkSettingsView, ShlinkSettingSource } from "./promotion/shlink-settings.ts";
-export type { ShlinkTestResult } from "./promotion/shlink.ts";
-export type {
   LockedVersionView,
   OperateTaskResult,
   PublishTaskEventView,
   PublishTaskSummary,
   PublishTaskView,
   ReceiptView,
+  TaskPromotionSummary,
 } from "./publishing/service.ts";
 export { parseInput } from "./validate.ts";
 export type {

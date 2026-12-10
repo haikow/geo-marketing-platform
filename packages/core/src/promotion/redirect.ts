@@ -29,8 +29,7 @@ const BOT_PATTERNS: readonly RegExp[] = [
 ];
 
 /** 判断是否为社媒预览机器人或已知爬虫（PRD 3.5.5.2：过滤计数但不阻断合法预览与跳转）。 */
-export function detectBotReason(userAgent: string | null | undefined, potentialBot = false): string | null {
-  if (potentialBot) return "Shlink 识别为潜在机器人或预览请求";
+export function detectBotReason(userAgent: string | null | undefined): string | null {
   const ua = userAgent?.trim() ?? "";
   if (!ua) return null;
   for (const pattern of BOT_PATTERNS) {
@@ -83,7 +82,10 @@ export function assertSafeStoreUrl(url: string, allowedHosts: readonly string[],
 }
 
 /** 判断目标商店 URL 是否可安全跳转。运行期遇到非法目标时绝不跳转，改回受控兜底页。 */
-export function isSafeStoreUrl(url: string | null | undefined, allowedHosts: readonly string[]): url is string {
+export function isSafeStoreUrl(
+  url: string | null | undefined,
+  allowedHosts: readonly string[],
+): url is string {
   if (!url) return false;
   try {
     assertSafeStoreUrl(url, allowedHosts, "商店目标地址");

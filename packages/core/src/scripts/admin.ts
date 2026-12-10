@@ -5,7 +5,7 @@
 //
 // 参数形式为 --名称 值 或 --名称=值；输出一律为 JSON，便于脚本和 AI 客户端读取。
 // 只在服务端或运维机上运行，不要部署到公网。
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { closeDb } from "@geo-platform/db";
 import { ALL_SCOPES, DEFAULT_BOT_SCOPES, isDomainError } from "@geo-platform/shared";
 import { getCore, systemActor } from "../index.ts";
@@ -27,18 +27,22 @@ const HELP = `受控后台命令（输出 JSON）：
   llm-set       [--base-url 地址] [--model 模型] [--api-key 密钥 | --clear-api-key]
                 [--timeout-seconds 秒] [--reasoning none|low|medium|high|default]
   llm-ping                                 用当前生效的配置检查接口连通
-  app-promotion-get                        App 推广的接入配置（App、活动、落地页、双店地址）
+  app-promotion-get                        App 推广的接入配置（App、活动、落地页、双店地址、自有短链域名）
   app-promotion-set --app-name 名称 --campaign-code 活动编号
-                [--ios-store-url 地址] [--android-store-url 地址] [--landing-url 地址]
+                [--project-id 项目ID] [--app-id 应用ID]
+                [--ios-store-url 地址] [--ios-app-id ID] [--ios-provider-token pt]
+                [--ios-fallback-mode campaign|plain_store_clicks_only]
+                [--android-store-url 地址] [--android-package 包名] [--landing-url 地址]
+                [--short-link-domain 自有短链域名] [--allowed-store-hosts 域名a,域名b]
                 [--integration-status verified|pending|not_connected] [--note 说明]
                                               没带的地址按“没有接入”保存
+  platform-list                            列出全平台推广字典（含已停用平台）
+  platform-add  --name 平台名称 --code 唯一渠道标识
+  platform-update --id 平台ID [--name 新名称] [--enable | --disable]
+  promotion-mappings [--csv]               查询或导出全平台推广映射表（带 --csv 输出 CSV）
   viral-source-get                        爆款库读取的数据来源目录（instaHub 的 pc 目录）
   viral-source-set --dir 绝对路径          保存数据来源目录；页面上“从 instaHub 导入”读的就是它
                 导入本身用 pnpm viral:import [--dir 路径]：要复制媒体文件，所以在网页工程里执行
-  shlink-get                               Shlink 短链服务的当前配置（不含密钥明文）
-  shlink-set    [--base-url 地址] [--public-url 公开前缀] [--domain 短链域名]
-                [--api-key 密钥 | --clear-api-key] [--timeout-seconds 秒]
-  shlink-ping                              用当前生效的配置检查 Shlink 连通
 
 bot 令牌默认范围：${DEFAULT_BOT_SCOPES.join(", ")}（不含确认发布）
 可选范围：${ALL_SCOPES.join(", ")}
@@ -206,45 +210,58 @@ async function main(): Promise<unknown> {
     case "app-promotion-set": {
       // 与页面共用一份契约：没带的地址按“没有接入”保存，不能把没接入的链路标成可用。
       const optionalUrl = (name: string) => flag(args, name) ?? "";
+      const rawHosts = flag(args, "allowed-store-hosts");
+      const allowedStoreHosts = rawHosts
+        ? rawHosts
+            .split(",")
+            .map((h) => h.trim())
+            .filter(Boolean)
+        : undefined;
       return core.promotion.setConfig(actor, {
+        ...(flag(args, "project-id") ? { projectId: flag(args, "project-id") } : {}),
+        ...(flag(args, "app-id") ? { appId: flag(args, "app-id") } : {}),
         appName: requiredFlag(args, "app-name"),
         campaignCode: requiredFlag(args, "campaign-code"),
+        iosAppId: flag(args, "ios-app-id") ?? "",
+        iosProviderToken: flag(args, "ios-provider-token") ?? "",
         iosStoreUrl: optionalUrl("ios-store-url"),
+        iosFallbackMode: flag(args, "ios-fallback-mode") ?? "campaign",
+        androidPackage: flag(args, "android-package") ?? "",
         androidStoreUrl: optionalUrl("android-store-url"),
         landingUrl: optionalUrl("landing-url"),
+        shortLinkDomain: flag(args, "short-link-domain") ?? "",
+        ...(allowedStoreHosts ? { allowedStoreHosts } : {}),
         integrationStatus: flag(args, "integration-status") ?? "not_connected",
         note: flag(args, "note") ?? "",
       });
+    }
+    case "platform-list":
+      return core.promotion.listPlatforms(true);
+    case "platform-add":
+      return core.promotion.createPlatform(actor, {
+        requestId: flag(args, "request-id") ?? randomUUID(),
+        displayName: requiredFlag(args, "name"),
+        sourceCode: requiredFlag(args, "code"),
+      });
+    case "platform-update": {
+      if (args.flags.has("enable") && args.flags.has("disable")) {
+        throw new CliError("--enable 与 --disable 不能同时使用");
+      }
+      const enabled = args.flags.has("enable") ? true : args.flags.has("disable") ? false : undefined;
+      return core.promotion.updatePlatform(actor, {
+        platformId: requiredFlag(args, "id"),
+        ...(flag(args, "name") !== undefined ? { displayName: flag(args, "name") } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+      });
+    }
+    case "promotion-mappings": {
+      const rows = await core.promotion.listMappings(actor);
+      return args.flags.has("csv") ? core.promotion.serializeMappingsCsv(rows) : rows;
     }
     case "viral-source-get":
       return core.viral.getSource(actor);
     case "viral-source-set":
       return core.viral.setSource(actor, { dir: requiredFlag(args, "dir") });
-    case "shlink-get":
-      return core.settings.getShlink(actor);
-    case "shlink-set": {
-      if (args.flags.has("api-key") && args.flags.has("clear-api-key")) {
-        throw new CliError("--api-key 与 --clear-api-key 不能同时使用");
-      }
-      const apiKey = flag(args, "api-key") ?? (args.flags.has("clear-api-key") ? "" : undefined);
-      const timeoutSeconds = flag(args, "timeout-seconds");
-      const timeoutMs = timeoutSeconds === undefined ? undefined : Number(timeoutSeconds) * 1000;
-      if (timeoutMs !== undefined && !Number.isInteger(timeoutMs)) {
-        throw new CliError("--timeout-seconds 必须是整数");
-      }
-      const input: Record<string, unknown> = {};
-      const baseUrl = flag(args, "base-url");
-      if (baseUrl !== undefined) input.baseUrl = baseUrl;
-      const publicUrl = flag(args, "public-url");
-      if (publicUrl !== undefined) input.publicUrl = publicUrl;
-      const domain = flag(args, "domain");
-      if (domain !== undefined) input.domain = domain;
-      if (apiKey !== undefined) input.apiKey = apiKey;
-      if (timeoutMs !== undefined) input.timeoutMs = timeoutMs;
-      return core.settings.updateShlink(input, actor);
-    }
-    case "shlink-ping":
-      return core.settings.pingShlink();
     default:
       throw new CliError(`未知命令：${args.command}\n\n${HELP}`);
   }

@@ -18,6 +18,39 @@ export const PUBLISH_MODE_LABELS: Record<PublishMode, string> = {
   api: "自动发帖",
 };
 
+/** V4.11.6 首批多平台发布版位（含 Instagram Story 贴纸半自动）。 */
+export const publishPlacements = ["feed", "story", "reels", "page_feed", "x_post", "manual_entry"] as const;
+export type PublishPlacement = (typeof publishPlacements)[number];
+export const publishPlacementSchema = z.enum(publishPlacements);
+export const PUBLISH_PLACEMENT_LABELS: Record<PublishPlacement, string> = {
+  feed: "Feed 图文/视频",
+  story: "Story（贴纸半自动）",
+  reels: "Reels 视频",
+  page_feed: "Facebook Page 主页",
+  x_post: "X 帖子",
+  manual_entry: "人工分发入口",
+};
+
+/** 自然分发与付费推广标记（PRD 3.2.7 / 4.5.3）。 */
+export const trafficTypes = ["organic", "paid"] as const;
+export type TrafficType = (typeof trafficTypes)[number];
+export const trafficTypeSchema = z.enum(trafficTypes);
+export const TRAFFIC_TYPE_LABELS: Record<TrafficType, string> = {
+  organic: "自然分发",
+  paid: "付费推广",
+};
+
+/** 目标级人工审批状态（PRD MVP-08 / P0-AC-05 / AC-ATTR-13）。 */
+export const approvalStatuses = ["pending_approval", "approved", "rejected", "invalidated"] as const;
+export type ApprovalStatus = (typeof approvalStatuses)[number];
+export const approvalStatusSchema = z.enum(approvalStatuses);
+export const APPROVAL_STATUS_LABELS: Record<ApprovalStatus, string> = {
+  pending_approval: "待人工审批",
+  approved: "审批通过",
+  rejected: "审批退回",
+  invalidated: "需重新审批",
+};
+
 /**
  * 稿件版本状态。
  * 人工稿：草稿 → 确认；AI 稿：草稿/待确认 → 确认。修改已确认稿一律新建版本，旧版转为已替代。

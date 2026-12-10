@@ -6,10 +6,14 @@
 import { randomUUID } from "node:crypto";
 import {
   auditLogTable,
+  channelAccountTable,
   contentTable,
   type Db,
   promotionBindingTable,
+  promotionChannelTargetTable,
   promotionEventTable,
+  promotionMasterLinkTable,
+  promotionMasterLinkVersionTable,
   publishTaskTable,
   receiptTable,
   storeReportTable,
@@ -25,16 +29,21 @@ import {
   businessDayWindow,
   DomainError,
   formatCode,
+  type IosFallbackMode,
   type PromotionEntryType,
+  type PromotionMode,
+  type PublishPlacement,
   promotionArrivalInput,
   promotionEntryVisitInput,
   promotionOverviewQuery,
   promotionStoreClickInput,
+  type ResolvedPeriodWindow,
   type SaveStoreReportInput,
   type StorePlatform,
   type StoreReportStatus,
   saveStoreReportInput,
   type TaskStatus,
+  type TrafficType,
 } from "@geo-platform/shared";
 import { and, desc, eq, gte, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { type Actor, assertOwned, requireScope } from "../actor.ts";
@@ -42,6 +51,16 @@ import { writeAudit } from "../audit.ts";
 import { getSetting, SETTING_KEYS, setSetting } from "../catalog.ts";
 import { lockOwner } from "../owner-lock.ts";
 import { isUniqueViolation, parseInput } from "../validate.ts";
+import {
+  computeMultiPeriodOverviewInTx,
+  type OverviewContentRankRow,
+  type OverviewOsDistributionView,
+  type OverviewPlatformRankRow,
+  type OverviewUnrecognizedRow,
+  type OverviewZone1View,
+  type SyncStateView,
+} from "./analytics.ts";
+import { ensureMasterLinkInTx, resolveMasterUrl } from "./master-links.ts";
 
 export interface PromotionBindingView {
   id: string;
@@ -49,6 +68,9 @@ export interface PromotionBindingView {
   entryType: PromotionEntryType;
   /** 独立帖子入口是推广编号 TRK-1003；共用主页入口是活动编号 */
   entryCode: string;
+  mode: PromotionMode;
+  masterLinkId: string | null;
+  masterLinkVersionId: string | null;
   active: boolean;
   /** 绑定那一刻的接入配置 */
   config: AppPromotionConfig;
@@ -57,8 +79,9 @@ export interface PromotionBindingView {
 
 export interface StoreReportView {
   platform: StorePlatform;
-  /** campaign 活动级（共用主页入口只能确认到活动）/ post 单篇帖子 */
-  attribution: "campaign" | "post";
+  /** campaign 活动级 / post 内容级 / channel 内容×平台级 */
+  attribution: "campaign" | "post" | "channel";
+  sourceCode?: string | null;
   /** 官方报告自己的统计窗口和时区，原样保留 */
   window: { start: string; end: string; timezone: string };
   storeVisits: number | null;
@@ -82,10 +105,13 @@ export interface PromotionAcceptance {
 
 export interface PromotionMetrics {
   entryVisits: number;
+  smartVisits: number;
   arrivals: number;
   /** 按访问凭据去重后的到达会话数 */
   uniqueSessions: number;
   storeClicks: Record<StorePlatform, number>;
+  osBreakdown: { ios: number; android: number; other: number };
+  unrecognizedVisits: number;
 }
 
 /** 一条 App 推广帖的推广漏斗。共用主页入口的数字是活动级的，不单独算到某篇帖子。 */
@@ -94,15 +120,33 @@ export interface PromotionFunnelView {
     id: string;
     code: string;
     status: TaskStatus;
+    platform: string;
     receipt: { postUrl: string; actualAt: Date } | null;
   };
+  mode: PromotionMode;
   entry: { type: PromotionEntryType; code: string; config: AppPromotionConfig };
+  masterLink: {
+    id: string;
+    promotionCode: string;
+    trackingId: string;
+    slug: string;
+    masterUrl: string;
+    derivedUrl: string;
+    configVersion: number;
+    iosFallbackMode: IosFallbackMode;
+    iosStoreUrl: string | null;
+    androidStoreUrl: string | null;
+    verificationStatus: "pending_test" | "verified";
+  } | null;
   /** 统计窗口：发布当天的上海自然日；还没登记回执时按今天 */
   window: { day: string; start: Date; end: Date };
   entryVisits: number;
+  smartVisits: number;
   arrivals: number;
   uniqueSessions: number;
   storeClicks: Record<StorePlatform, number>;
+  osBreakdown: { ios: number; android: number; other: number };
+  unrecognizedVisits: number;
   reports: Record<StorePlatform, StoreReportView | null>;
   acceptance: PromotionAcceptance;
 }
@@ -112,13 +156,20 @@ export interface PromotionEventView {
   code: string;
   kind: "entry_visit" | "landing_arrival" | "store_click" | "smart_visit";
   platform: StorePlatform | null;
+  sourceCode: string | null;
+  sourceDetectionMethod: string;
+  referrerHost: string | null;
+  os: string | null;
+  targetStore: string | null;
+  configVersion: number | null;
+  testFlag: boolean;
   /** 是否计入统计；重试等排除记录照常列出 */
   counted: boolean;
   excludeReason: string | null;
   occurredAt: Date;
 }
 
-/** 运营总览：当前这个活动下全部入口的过程指标，加上活动级的官方结果。 */
+/** 运营总览：V4.11.6 多周期四区推广效果看板 + 兼容原有单日活动口径。 */
 export interface PromotionOverviewView {
   /** 还没配置接入时为空，页面据此提示先完成接入 */
   config: AppPromotionConfig | null;
@@ -126,10 +177,41 @@ export interface PromotionOverviewView {
   /** 引用了这个活动的发布任务 */
   tasks: { id: string; code: string; entryType: PromotionEntryType; entryCode: string }[];
   entryVisits: number;
+  smartVisits: number;
   arrivals: number;
   uniqueSessions: number;
   storeClicks: Record<StorePlatform, number>;
+  osBreakdown: { ios: number; android: number; other: number };
+  unrecognizedVisits: number;
   reports: Record<StorePlatform, StoreReportView | null>;
+  /** V4.11.6 多周期与同比环比窗口 */
+  period: ResolvedPeriodWindow;
+  filters: {
+    platform: string | null;
+    contentId: string | null;
+    account: string | null;
+    placement: "all" | PublishPlacement;
+    trafficType: "all" | TrafficType;
+    publishInstance: string | null;
+    coverageStatus: "all" | "verified" | "pending" | "insufficient" | "no_access";
+    mode: "all" | "direct" | "landing";
+    sourceDetection: "all" | "valid_src" | "unrecognized";
+    sortBy: "visits" | "ios_installs" | "android_acquisitions";
+    videoSortBy: "visits" | "platforms" | "instances";
+  };
+  filterOptions: {
+    accounts: { id: string; platform: string; handle: string; displayName: string }[];
+    instances: { taskId: string; taskCode: string; platform: string; placement: string }[];
+    contents: { contentId: string; contentCode: string; title: string }[];
+  };
+  zone1: OverviewZone1View;
+  zone2: {
+    platforms: OverviewPlatformRankRow[];
+    unrecognized: OverviewUnrecognizedRow | null;
+  };
+  zone3: OverviewContentRankRow[];
+  zone4: OverviewOsDistributionView;
+  syncStates: SyncStateView[];
 }
 
 /** 共用主页汇总（交互原型 385-2）：同一个活动的共用主页入口，加上活动级的官方结果。 */
@@ -163,6 +245,8 @@ const bindingColumns = {
   contentId: promotionBindingTable.contentId,
   entryType: promotionBindingTable.entryType,
   entryCode: promotionBindingTable.entryCode,
+  masterLinkId: promotionBindingTable.masterLinkId,
+  masterLinkVersionId: promotionBindingTable.masterLinkVersionId,
   active: promotionBindingTable.active,
   config: promotionBindingTable.config,
   createdAt: promotionBindingTable.createdAt,
@@ -174,6 +258,8 @@ interface BindingRow {
   contentId: string;
   entryType: PromotionEntryType;
   entryCode: string;
+  masterLinkId: string | null;
+  masterLinkVersionId: string | null;
   active: boolean;
   config: unknown;
   createdAt: Date;
@@ -183,6 +269,7 @@ const reportColumns = {
   platform: storeReportTable.platform,
   attribution: storeReportTable.attribution,
   entryCode: storeReportTable.entryCode,
+  sourceCode: storeReportTable.sourceCode,
   windowStart: storeReportTable.windowStart,
   windowEnd: storeReportTable.windowEnd,
   windowTimezone: storeReportTable.windowTimezone,
@@ -199,6 +286,7 @@ interface ReportRow {
   platform: StorePlatform;
   attribution: string;
   entryCode: string | null;
+  sourceCode: string | null;
   windowStart: string;
   windowEnd: string;
   windowTimezone: string;
@@ -211,13 +299,13 @@ interface ReportRow {
   createdAt: Date;
 }
 
-/** 官方结果的业务键：活动、平台、归属层级和推广编号。 */
+/** 官方结果的业务键：活动、平台、归属层级、推广编号与可选渠道标识。 */
 interface ReportKey {
   campaignCode: string;
   platform: StorePlatform;
-  /** campaign 活动级（共用主页入口只能确认到活动）/ post 单篇帖子 */
-  attribution: "campaign" | "post";
+  attribution: "campaign" | "post" | "channel";
   entryCode: string | null;
+  sourceCode?: string | null;
 }
 
 /** 已保存的接入配置。存进去的值再按契约读一遍，保证用到的字段齐全。 */
@@ -230,6 +318,14 @@ function readConfig(value: unknown): AppPromotionConfig | null {
   return parsed.data;
 }
 
+function readBindingMode(rawConfig: unknown, masterLinkId: string | null): PromotionMode {
+  if (typeof rawConfig === "object" && rawConfig !== null && "promotionMode" in rawConfig) {
+    const m = (rawConfig as Record<string, unknown>).promotionMode;
+    if (m === "direct" || m === "landing") return m;
+  }
+  return masterLinkId ? "direct" : "landing";
+}
+
 function toBindingView(row: BindingRow): PromotionBindingView {
   const config = readConfig(row.config);
   if (!config) throw new DomainError("INTERNAL", "这条推广入口缺少接入配置，请重新绑定");
@@ -238,6 +334,9 @@ function toBindingView(row: BindingRow): PromotionBindingView {
     contentId: row.contentId,
     entryType: row.entryType,
     entryCode: row.entryCode,
+    mode: readBindingMode(row.config, row.masterLinkId),
+    masterLinkId: row.masterLinkId,
+    masterLinkVersionId: row.masterLinkVersionId,
     active: row.active,
     config,
     createdAt: row.createdAt,
@@ -248,9 +347,12 @@ function toReportView(row: ReportRow): StoreReportView {
   // 没有回传的指标不是数字，一律按“没有”处理，不猜成 0。
   const numberOrNone = (value: unknown) => (typeof value === "number" ? value : null);
   const metrics = (row.metrics ?? {}) as Record<string, unknown>;
+  const attribution: StoreReportView["attribution"] =
+    row.attribution === "campaign" ? "campaign" : row.attribution === "channel" ? "channel" : "post";
   return {
     platform: row.platform,
-    attribution: row.attribution === "campaign" ? "campaign" : "post",
+    attribution,
+    sourceCode: row.sourceCode,
     window: { start: row.windowStart, end: row.windowEnd, timezone: row.windowTimezone },
     storeVisits: numberOrNone(metrics.storeVisits),
     installClicks: numberOrNone(metrics.installClicks),
@@ -347,8 +449,19 @@ export async function bindPromotion(
         throw new DomainError("VALIDATION", "稿件还没有保存过，请先保存再绑定推广入口");
       }
       const config = await readConfig(await getSetting<unknown>(tx, SETTING_KEYS.appPromotion));
-      // 落地页是链路的必经一环：没配置就不能把这篇稿件标成 App 推广。
-      if (!config?.landingUrl) {
+      if (!config) {
+        throw new DomainError("CONFLICT", "App 推广还没有完成接入配置，请联系管理员先配置");
+      }
+      const mode: PromotionMode = input.mode ?? "landing";
+      const iosStoreUrl = input.iosStoreUrl ?? config.iosStoreUrl;
+      const androidStoreUrl = input.androidStoreUrl ?? config.androidStoreUrl;
+
+      if (mode === "direct") {
+        if (!iosStoreUrl && !androidStoreUrl) {
+          throw new DomainError("CONFLICT", "智能直跳模式至少需要配置 App Store 或 Google Play 官方推广链接");
+        }
+      } else if (!config.landingUrl) {
+        // 落地页模式要求落地页已接入
         throw new DomainError("CONFLICT", "App 推广的落地页还没有配置，请联系管理员先完成接入配置");
       }
 
@@ -358,6 +471,18 @@ export async function bindPromotion(
         .where(
           and(eq(promotionBindingTable.contentId, input.contentId), eq(promotionBindingTable.active, true)),
         );
+
+      const effectiveConfig: AppPromotionConfig = {
+        ...config,
+        iosStoreUrl,
+        androidStoreUrl,
+        iosFallbackMode: input.iosFallbackMode ?? config.iosFallbackMode,
+      };
+      const storedConfig: Record<string, unknown> = {
+        ...effectiveConfig,
+        promotionMode: mode,
+      };
+
       // 独立帖子入口的推广编号来自自增序号，插入后才知道。先用本次请求号占位：
       // 并发插入时不会撞上“推广编号唯一”，拿到序号后再换成正式编号。
       const [inserted] = await tx
@@ -366,29 +491,55 @@ export async function bindPromotion(
           contentId: input.contentId,
           entryType: input.entryType,
           entryCode: input.entryType === "post" ? input.requestId : config.campaignCode,
-          config,
+          config: storedConfig,
           createdBy: actor.userId,
           requestId: input.requestId,
         })
         .returning(bindingColumns);
       if (!inserted) throw new DomainError("INTERNAL", "推广入口写入失败");
-      let row = inserted;
+      let finalEntryCode = inserted.entryCode;
       if (input.entryType === "post") {
-        const [updated] = await tx
-          .update(promotionBindingTable)
-          .set({ entryCode: formatCode("TRK", inserted.serial) })
-          .where(eq(promotionBindingTable.id, inserted.id))
-          .returning(bindingColumns);
-        if (!updated) throw new DomainError("INTERNAL", "推广编号写入失败");
-        row = updated;
+        finalEntryCode = formatCode("TRK", inserted.serial);
       }
+
+      // 同步创建或复用唯一智能主推广链接（PRD 3.5.5.1 #2：同一项目 / App / 活动 / 内容唯一一个主链接）
+      const ensured = await ensureMasterLinkInTx(tx, actor, {
+        requestId: randomUUID(),
+        contentId: input.contentId,
+        entryType: input.entryType,
+        trackingIdHint: finalEntryCode,
+        slug: input.slug,
+        iosStoreUrl,
+        androidStoreUrl,
+        iosFallbackMode: effectiveConfig.iosFallbackMode,
+        config: effectiveConfig,
+      });
+
+      const [updated] = await tx
+        .update(promotionBindingTable)
+        .set({
+          entryCode: ensured.trackingId,
+          masterLinkId: ensured.linkId,
+          masterLinkVersionId: ensured.versionId,
+        })
+        .where(eq(promotionBindingTable.id, inserted.id))
+        .returning(bindingColumns);
+      if (!updated) throw new DomainError("INTERNAL", "推广编号写入失败");
+      const row = updated;
+
       await writeAudit(tx, {
         actor,
         objectType: "promotion_binding",
         objectId: row.id,
         action: "promotion.bind",
         requestId: input.requestId,
-        metadata: { entryType: row.entryType, entryCode: row.entryCode, contentId: row.contentId },
+        metadata: {
+          entryType: row.entryType,
+          entryCode: row.entryCode,
+          mode,
+          masterLinkId: ensured.linkId,
+          contentId: row.contentId,
+        },
       });
       return toBindingView(row);
     });
@@ -544,19 +695,24 @@ export async function recordStoreClick(db: Db, raw: unknown): Promise<{ storeUrl
   });
 }
 
-/** 某个时间窗内计入的动作次数。到达另外按访问凭据去重，单列“去重会话”。 */
+/** 某个时间窗内计入的动作次数。包含自研智能短链有效访问、设备系统分布及未识别渠道计数。 */
 async function countEvents(tx: Tx, entryCodes: string[], start: Date, end: Date): Promise<PromotionMetrics> {
   const metrics: PromotionMetrics = {
     entryVisits: 0,
+    smartVisits: 0,
     arrivals: 0,
     uniqueSessions: 0,
     storeClicks: { ios: 0, android: 0 },
+    osBreakdown: { ios: 0, android: 0, other: 0 },
+    unrecognizedVisits: 0,
   };
   if (entryCodes.length === 0) return metrics;
   const rows = await tx
     .select({
       kind: promotionEventTable.kind,
       platform: promotionEventTable.platform,
+      os: promotionEventTable.os,
+      sourceCode: promotionEventTable.sourceCode,
       total: sql<number>`count(*)::int`,
       sessions: sql<number>`count(distinct ${promotionEventTable.sessionKey})::int`,
     })
@@ -569,10 +725,24 @@ async function countEvents(tx: Tx, entryCodes: string[], start: Date, end: Date)
         eq(promotionEventTable.counted, true),
       ),
     )
-    .groupBy(promotionEventTable.kind, promotionEventTable.platform);
+    .groupBy(
+      promotionEventTable.kind,
+      promotionEventTable.platform,
+      promotionEventTable.os,
+      promotionEventTable.sourceCode,
+    );
   for (const row of rows) {
     if (row.kind === "entry_visit") {
       metrics.entryVisits += row.total;
+    } else if (row.kind === "smart_visit") {
+      metrics.smartVisits += row.total;
+      if (row.os === "ios") metrics.osBreakdown.ios += row.total;
+      else if (row.os === "android") metrics.osBreakdown.android += row.total;
+      else metrics.osBreakdown.other += row.total;
+      if (!row.sourceCode) metrics.unrecognizedVisits += row.total;
+      if (row.platform === "ios" || row.platform === "android") {
+        metrics.storeClicks[row.platform] += row.total;
+      }
     } else if (row.kind === "landing_arrival") {
       metrics.arrivals += row.total;
       metrics.uniqueSessions += row.sessions;
@@ -591,6 +761,11 @@ function reportWhere(key: ReportKey) {
     key.entryCode === null
       ? isNull(storeReportTable.entryCode)
       : eq(storeReportTable.entryCode, key.entryCode),
+    key.sourceCode === undefined
+      ? undefined
+      : key.sourceCode === null
+        ? isNull(storeReportTable.sourceCode)
+        : eq(storeReportTable.sourceCode, key.sourceCode),
     eq(storeReportTable.active, true),
   );
 }
@@ -646,6 +821,8 @@ interface PromotionTask {
   id: string;
   code: string;
   status: TaskStatus;
+  platform: string;
+  masterLinkVersionId: string | null;
   receipt: { postUrl: string; actualAt: Date } | null;
   /** 统计窗口：发布当天的上海自然日；还没登记回执时按今天 */
   window: BusinessDayWindow;
@@ -661,8 +838,11 @@ async function loadPromotionTask(tx: Tx, actor: Actor, taskId: string): Promise<
       contentId: publishTaskTable.contentId,
       status: publishTaskTable.status,
       promotionBindingId: publishTaskTable.promotionBindingId,
+      masterLinkVersionId: publishTaskTable.masterLinkVersionId,
+      platform: channelAccountTable.platform,
     })
     .from(publishTaskTable)
+    .innerJoin(channelAccountTable, eq(channelAccountTable.id, publishTaskTable.accountId))
     .where(eq(publishTaskTable.id, taskId));
   const [content] = task
     ? await tx
@@ -687,6 +867,8 @@ async function loadPromotionTask(tx: Tx, actor: Actor, taskId: string): Promise<
     id: task.id,
     code: formatCode("PUB", task.serial),
     status: task.status,
+    platform: task.platform.toLowerCase(),
+    masterLinkVersionId: task.masterLinkVersionId,
     receipt: receipt ? { postUrl: receipt.postUrl, actualAt: new Date(receipt.actualAt) } : null,
     window: businessDayWindow(receipt ? new Date(receipt.actualAt) : new Date()),
     binding: toBindingView(binding),
@@ -697,17 +879,101 @@ async function loadFunnel(tx: Tx, promotion: PromotionTask): Promise<PromotionFu
   const { binding, window } = promotion;
   const metrics = await countEvents(tx, [binding.entryCode], window.start, window.end);
   const key = reportKey(binding);
+  // 优先查找该任务渠道级已核验报表；没有时回退到内容级（或共用主页的活动级）报表
+  const channelIos =
+    binding.entryType === "post"
+      ? await currentReport(
+          tx,
+          {
+            campaignCode: binding.config.campaignCode,
+            attribution: "channel",
+            entryCode: binding.entryCode,
+            sourceCode: promotion.platform,
+            platform: "ios",
+          },
+          window.day,
+        )
+      : null;
+  const channelAndroid =
+    binding.entryType === "post"
+      ? await currentReport(
+          tx,
+          {
+            campaignCode: binding.config.campaignCode,
+            attribution: "channel",
+            entryCode: binding.entryCode,
+            sourceCode: promotion.platform,
+            platform: "android",
+          },
+          window.day,
+        )
+      : null;
   const reports = {
-    ios: await currentReport(tx, { ...key, platform: "ios" }, window.day),
-    android: await currentReport(tx, { ...key, platform: "android" }, window.day),
+    ios: channelIos ?? (await currentReport(tx, { ...key, platform: "ios" }, window.day)),
+    android: channelAndroid ?? (await currentReport(tx, { ...key, platform: "android" }, window.day)),
   };
+
+  let masterLinkInfo: PromotionFunnelView["masterLink"] = null;
+  if (binding.masterLinkId) {
+    const [link] = await tx
+      .select()
+      .from(promotionMasterLinkTable)
+      .where(eq(promotionMasterLinkTable.id, binding.masterLinkId))
+      .limit(1);
+    if (link) {
+      const versionId = promotion.masterLinkVersionId ?? binding.masterLinkVersionId;
+      const [ver] = versionId
+        ? await tx
+            .select()
+            .from(promotionMasterLinkVersionTable)
+            .where(eq(promotionMasterLinkVersionTable.id, versionId))
+            .limit(1)
+        : await tx
+            .select()
+            .from(promotionMasterLinkVersionTable)
+            .where(
+              and(
+                eq(promotionMasterLinkVersionTable.masterLinkId, link.id),
+                eq(promotionMasterLinkVersionTable.versionNo, link.activeVersionNo),
+              ),
+            )
+            .limit(1);
+      const masterUrl = resolveMasterUrl(link, binding.config);
+      const derived = new URL(masterUrl);
+      derived.searchParams.set("src", promotion.platform);
+      derived.searchParams.set("pub", promotion.code);
+      masterLinkInfo = {
+        id: link.id,
+        promotionCode: link.promotionCode,
+        trackingId: link.trackingId,
+        slug: link.slug,
+        masterUrl,
+        derivedUrl: derived.toString(),
+        configVersion: ver?.versionNo ?? link.activeVersionNo,
+        iosFallbackMode:
+          ver?.iosFallbackMode === "plain_store_clicks_only" ? "plain_store_clicks_only" : "campaign",
+        iosStoreUrl: ver?.iosStoreUrl ?? binding.config.iosStoreUrl,
+        androidStoreUrl: ver?.androidStoreUrl ?? binding.config.androidStoreUrl,
+        verificationStatus: link.verificationStatus === "verified" ? "verified" : "pending_test",
+      };
+    }
+  }
+
   return {
-    task: { id: promotion.id, code: promotion.code, status: promotion.status, receipt: promotion.receipt },
+    task: {
+      id: promotion.id,
+      code: promotion.code,
+      status: promotion.status,
+      platform: promotion.platform,
+      receipt: promotion.receipt,
+    },
+    mode: binding.mode,
     entry: { type: binding.entryType, code: binding.entryCode, config: binding.config },
+    masterLink: masterLinkInfo,
     window: { day: window.day, start: window.start, end: window.end },
     ...metrics,
     reports,
-    acceptance: acceptanceOf(metrics, reports),
+    acceptance: acceptanceOf(metrics, reports, binding.mode),
   };
 }
 
@@ -721,14 +987,17 @@ export async function getFunnel(db: Db, actor: Actor, taskId: string): Promise<P
 }
 
 /**
- * 分段验收：跳转段有人真的到达过落地页、并且从落地页跳到过商店，才算链路打通；
+ * 分段验收：直跳模式看自研智能短链有效访问与目标端分流；落地页模式看落地页真实到达与商店按钮跳转；
  * 下载归因以官方结果为准，两端都有核验过的结果才算，官方确认的 0 也算。
  */
 function acceptanceOf(
   metrics: PromotionMetrics,
   reports: Record<StorePlatform, StoreReportView | null>,
+  mode: PromotionMode = "landing",
 ): PromotionAcceptance {
-  const jumpVerified = metrics.arrivals > 0 && metrics.storeClicks.ios + metrics.storeClicks.android > 0;
+  const storeJumps = metrics.storeClicks.ios + metrics.storeClicks.android;
+  const jumpVerified =
+    mode === "direct" ? metrics.smartVisits > 0 && storeJumps > 0 : metrics.arrivals > 0 && storeJumps > 0;
   return {
     jump: jumpVerified ? "verified" : "pending",
     downloads:
@@ -830,10 +1099,39 @@ export async function saveStoreReport(db: Db, actor: Actor, raw: unknown): Promi
         )
         .limit(1);
       if (!replayed) {
-        const key: ReportKey = {
+        let key: ReportKey = {
           ...reportKey(promotion.binding, input.campaign),
           platform: input.platform,
+          sourceCode: null,
         };
+        if (input.sourceCode && !input.campaign && promotion.binding.entryType === "post") {
+          if (promotion.binding.masterLinkId) {
+            const [ct] = await tx
+              .select({ verified: promotionChannelTargetTable.verified })
+              .from(promotionChannelTargetTable)
+              .where(
+                and(
+                  eq(promotionChannelTargetTable.masterLinkId, promotion.binding.masterLinkId),
+                  eq(promotionChannelTargetTable.sourceCode, input.sourceCode),
+                  eq(promotionChannelTargetTable.verified, true),
+                ),
+              )
+              .limit(1);
+            if (!ct) {
+              throw new DomainError(
+                "CONFLICT",
+                `渠道 ${input.sourceCode} 尚未完成官方独立活动目标核验，不能按单渠道登记下载量`,
+              );
+            }
+          }
+          key = {
+            campaignCode: promotion.binding.config.campaignCode,
+            platform: input.platform,
+            attribution: "channel",
+            entryCode: promotion.binding.entryCode,
+            sourceCode: input.sourceCode,
+          };
+        }
         // 官方还没回传（“保留下载归因待验”）：只记状态，窗口先按统计窗口算，指标一律留空。
         const spec = input.pending
           ? {
@@ -887,6 +1185,7 @@ export async function saveStoreReport(db: Db, actor: Actor, raw: unknown): Promi
             platform: key.platform,
             attribution: key.attribution,
             entryCode: key.entryCode,
+            sourceCode: key.sourceCode ?? null,
             windowStart: spec.windowStart,
             windowEnd: spec.windowEnd,
             windowTimezone: spec.windowTimezone,
@@ -944,6 +1243,13 @@ async function recentEvents(tx: Tx, entryCodes: string[]): Promise<PromotionEven
       serial: promotionEventTable.serial,
       kind: promotionEventTable.kind,
       platform: promotionEventTable.platform,
+      sourceCode: promotionEventTable.sourceCode,
+      sourceDetectionMethod: promotionEventTable.sourceDetectionMethod,
+      referrerHost: promotionEventTable.referrerHost,
+      os: promotionEventTable.os,
+      targetStore: promotionEventTable.targetStore,
+      configVersion: promotionEventTable.configVersion,
+      testFlag: promotionEventTable.testFlag,
       counted: promotionEventTable.counted,
       excludeReason: promotionEventTable.excludeReason,
       occurredAt: promotionEventTable.occurredAt,
@@ -956,6 +1262,13 @@ async function recentEvents(tx: Tx, entryCodes: string[]): Promise<PromotionEven
     code: formatCode("ACT", row.serial),
     kind: row.kind,
     platform: row.platform === "ios" || row.platform === "android" ? row.platform : null,
+    sourceCode: row.sourceCode,
+    sourceDetectionMethod: row.sourceDetectionMethod,
+    referrerHost: row.referrerHost,
+    os: row.os,
+    targetStore: row.targetStore,
+    configVersion: row.configVersion,
+    testFlag: row.testFlag,
     counted: row.counted,
     excludeReason: row.excludeReason,
     occurredAt: row.occurredAt,
@@ -980,18 +1293,22 @@ export async function listCampaignClicks(db: Db, actor: Actor): Promise<Promotio
   });
 }
 
-/** 属于某个活动的全部入口编号：独立帖子的推广编号，加上共用主页入口的活动编号。 */
+/** 属于某个活动的全部入口编号：独立帖子的推广编号、主链接的 trackingId 与共用主页入口的活动编号。 */
 async function campaignEntryCodes(tx: Tx, campaignCode: string): Promise<string[]> {
   const entries = await tx
     .select({ entryCode: promotionBindingTable.entryCode })
     .from(promotionBindingTable)
     .where(sql`${promotionBindingTable.config}->>'campaignCode' = ${campaignCode}`);
-  return entries.map((entry) => entry.entryCode);
+  const links = await tx
+    .select({ trackingId: promotionMasterLinkTable.trackingId })
+    .from(promotionMasterLinkTable)
+    .where(eq(promotionMasterLinkTable.activityId, campaignCode));
+  return [...new Set([...entries.map((e) => e.entryCode), ...links.map((l) => l.trackingId)])];
 }
 
 /**
- * 运营总览（交互原型“运营总览 · App 推广效果”）：当前这个活动下全部入口在某一天的
- * 过程指标，加上活动级的官方结果。按日期筛选；不填就是今天。
+ * 运营总览（V4.11.6 多周期四区看板 + 兼容原有单日活动口径）：
+ * 默认最近 7 个自然日（含今日），支持日 / 周 / 月 / 年 / 自定义区间及环比同比。
  */
 export async function getPromotionOverview(
   db: Db,
@@ -1003,31 +1320,49 @@ export async function getPromotionOverview(
   const today = businessDayWindow(new Date());
   const range = query.day ? businessDayRange(query.day) : today;
   if (!range) throw new DomainError("VALIDATION", "日期格式应为 YYYY-MM-DD");
-  const window = { day: query.day ?? today.day, start: range.start, end: range.end };
+  const singleDayWindow = { day: query.day ?? today.day, start: range.start, end: range.end };
+
   return db.transaction(async (tx) => {
     const config = await readConfig(await getSetting<unknown>(tx, SETTING_KEYS.appPromotion));
-    const view: PromotionOverviewView = {
-      config,
-      window,
-      tasks: [],
-      entryVisits: 0,
-      arrivals: 0,
-      uniqueSessions: 0,
-      storeClicks: { ios: 0, android: 0 },
-      reports: { ios: null, android: null },
-    };
-    if (!config) return view;
+    const multi = await computeMultiPeriodOverviewInTx(tx, query, config);
+    const effectiveWindow = query.day
+      ? singleDayWindow
+      : {
+          day: multi.period.effectiveEndDay,
+          start: multi.period.start,
+          end: multi.period.end,
+        };
+
+    if (!config) {
+      return {
+        config: null,
+        window: effectiveWindow,
+        tasks: [],
+        entryVisits: 0,
+        smartVisits: 0,
+        arrivals: 0,
+        uniqueSessions: 0,
+        storeClicks: { ios: 0, android: 0 },
+        osBreakdown: { ios: 0, android: 0, other: 0 },
+        unrecognizedVisits: 0,
+        reports: { ios: null, android: null },
+        ...multi,
+      };
+    }
+
     const metrics = await countEvents(
       tx,
       await campaignEntryCodes(tx, config.campaignCode),
-      window.start,
-      window.end,
+      effectiveWindow.start,
+      effectiveWindow.end,
     );
     return {
-      ...view,
-      ...metrics,
-      reports: await campaignReports(tx, config.campaignCode, window.day),
+      config,
+      window: effectiveWindow,
       tasks: await campaignTasks(tx, config.campaignCode),
+      ...metrics,
+      reports: await campaignReports(tx, config.campaignCode, effectiveWindow.day),
+      ...multi,
     };
   });
 }

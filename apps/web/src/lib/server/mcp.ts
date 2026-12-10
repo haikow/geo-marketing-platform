@@ -6,16 +6,21 @@ import {
   addCreatorInput,
   adoptIdeaCandidateInput,
   bindPromotionInput,
+  confirmPublishBatchInput,
   confirmPublishInput,
   correctReceiptInput,
+  createPromotionPlatformInput,
   deferSeoRecheckInput,
+  ensureMasterLinkInput,
   evidenceLocatorInput,
+  importStoreReportsCsvInput,
   listContentsQuery,
   listCreatorsQuery,
   listTasksQuery,
   listViralPostsQuery,
   logCreatorEventInput,
   operateTaskInput,
+  previewStoreReportsCsvInput,
   promotionOverviewQuery,
   recheckGeoInput,
   recheckSeoInput,
@@ -28,8 +33,13 @@ import {
   SCOPE_LABELS,
   saveDraftInput,
   saveEvidenceNoteInput,
+  saveExternalMetricInput,
   saveStoreReportInput,
   updateCreatorInput,
+  updateMasterLinkTargetsInput,
+  updatePromotionPlatformInput,
+  upsertChannelTargetInput,
+  verifyMasterLinkInput,
   viralArchiveInput,
   viralBreakdownInput,
   viralImportInput,
@@ -133,9 +143,10 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     },
     async () =>
       tool(async () => {
-        const [catalog, account] = await Promise.all([
+        const [catalog, account, channelAccounts] = await Promise.all([
           core.catalog.getEffectiveCatalog(),
           core.catalog.getChannelAccount(),
+          core.catalog.listChannelAccounts(),
         ]);
         return {
           product: catalog.product,
@@ -144,6 +155,7 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
           keywords: catalog.keywords,
           knowledge: catalog.knowledge,
           channelAccount: account,
+          channelAccounts,
         };
       }),
   );
@@ -472,10 +484,143 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     {
       title: "运营总览",
       description:
-        "运营总览：某个上海自然日（day 为 YYYY-MM-DD，不填是今天）当前活动的过程指标和活动级官方结果。需要“确认发布计划”范围。",
-      inputSchema: promotionOverviewQuery.shape,
+        "V4.11.6 多周期四区运营总览：支持 period（recent 最近7天 / day / week / month / year / custom）、start/end（上海自然日，结束日期不可晚于今日）、platform、contentId、mode、sourceDetection 等筛选，返回四区指标、环比同比、平台与视频排名、设备 OS 分布和数据源同步状态。需要“确认发布计划”范围。",
+      // 整份契约传入以保留起止日期与合法日历日的 superRefine 校验
+      inputSchema: promotionOverviewQuery,
     },
     async (input) => tool(() => core.promotion.getOverview(actor, input)),
+  );
+
+  server.registerTool(
+    "list_promotion_platforms",
+    {
+      title: "推广平台字典列表",
+      description:
+        "列出全平台推广字典（Instagram、Facebook、X、TikTok、YouTube、Reddit、Discord 及管理员新增的自定义平台）。",
+      inputSchema: {
+        includeDisabled: z.boolean().default(true).describe("是否包含已停用的历史平台"),
+      },
+    },
+    async ({ includeDisabled }) => tool(() => core.promotion.listPlatforms(includeDisabled)),
+  );
+
+  server.registerTool(
+    "create_promotion_platform",
+    {
+      title: "新增自定义推广平台",
+      description:
+        "新增一个自定义推广平台（带 requestId 幂等，需要管理范围）。sourceCode 自动去空格转小写，禁止使用保留字；创建后永久保留，现有主链接自动派生 ?src=<sourceCode> 专属地址。",
+      inputSchema: createPromotionPlatformInput.shape,
+    },
+    async (input) => tool(() => core.promotion.createPlatform(actor, input)),
+  );
+
+  server.registerTool(
+    "update_promotion_platform",
+    {
+      title: "修改推广平台名称或启停状态",
+      description:
+        "修改推广平台的显示名称或启用/停用状态（需要管理范围）。停用仅禁止新分发，历史已发短链照常识别与合法跳转。",
+      inputSchema: updatePromotionPlatformInput,
+    },
+    async (input) => tool(() => core.promotion.updatePlatform(actor, input)),
+  );
+
+  server.registerTool(
+    "ensure_master_link",
+    {
+      title: "创建或复用智能推广主链接",
+      description:
+        "为本人的稿件创建或复用唯一自研智能推广主链接（带 requestId 幂等），同时同步稿件推广绑定并返回所有启用平台的 ?src= 专属推广地址。mode 默认为 direct（按设备直跳双店，无需落地页）。",
+      inputSchema: ensureMasterLinkInput.shape,
+    },
+    async (input) => tool(() => core.promotion.ensureMasterLink(actor, input)),
+  );
+
+  server.registerTool(
+    "get_master_link",
+    {
+      title: "读取稿件的智能推广主链接",
+      description: "读取本人某篇稿件对应的唯一智能推广主链接、当前配置版本与全平台 ?src= 派生地址。",
+      inputSchema: { contentId: z.uuid().describe("稿件 ID") },
+    },
+    async ({ contentId }) => tool(() => core.promotion.getMasterLinkForContent(actor, contentId)),
+  );
+
+  server.registerTool(
+    "update_master_link_targets",
+    {
+      title: "升级主推广链接双店目标配置版本",
+      description:
+        "更新主推广链接的 App Store / Google Play 官方目标地址或 Apple 降级模式（带 requestId 幂等）：生成新配置版本（vN+1），不新建短链、不覆盖历史回执或回填旧归因。",
+      inputSchema: updateMasterLinkTargetsInput,
+    },
+    async (input) => tool(() => core.promotion.updateMasterLinkTargets(actor, input)),
+  );
+
+  server.registerTool(
+    "upsert_channel_target",
+    {
+      title: "配置渠道独立官方商店活动目标",
+      description:
+        "为主推广链接下的某个渠道（sourceCode）配置经核验的独立 iOS / Android 官方活动目标链接（带 requestId 幂等）。",
+      inputSchema: upsertChannelTargetInput.shape,
+    },
+    async (input) => tool(() => core.promotion.upsertChannelTarget(actor, input)),
+  );
+
+  server.registerTool(
+    "verify_master_link",
+    {
+      title: "登记发前双端试跳核验",
+      description:
+        "登记主推广链接在 iOS / Android / 桌面双店兜底页上的发前试跳核验记录（需要“确认发布计划”范围）。",
+      inputSchema: verifyMasterLinkInput.shape,
+    },
+    async (input) => tool(() => core.promotion.verifyMasterLink(actor, input)),
+  );
+
+  server.registerTool(
+    "list_promotion_mappings",
+    {
+      title: "查询推广编号与全平台链接映射表",
+      description:
+        "列出当前可见的推广主链接、追踪编号、配置版本、各平台 ?src= 派生地址与关联发布实例映射对照表（需要“确认发布计划”范围）。",
+    },
+    async () => tool(() => core.promotion.listMappings(actor)),
+  );
+
+  server.registerTool(
+    "preview_store_reports_csv",
+    {
+      title: "预览校验官方商店报表 CSV",
+      description:
+        "校验归一化官方商店报表 CSV（store,app,campaign,scope,source_code,metric,start,end,timezone,value,status,evidence），按真实业务键识别新增、更正或重复，不落库（需要“确认发布计划”范围）。",
+      inputSchema: previewStoreReportsCsvInput.shape,
+    },
+    async (input) => tool(() => core.promotion.previewStoreReportsCsv(actor, input)),
+  );
+
+  server.registerTool(
+    "import_store_reports_csv",
+    {
+      title: "核验导入官方商店报表 CSV",
+      description:
+        "幂等导入官方商店报表 CSV（带 requestId，需要“确认发布计划”范围）：按真实业务键去重，更正时自动保留旧版本历史，绝不重复叠加下载量。",
+      inputSchema: importStoreReportsCsvInput.shape,
+    },
+    async (input) => tool(() => core.promotion.importStoreReportsCsv(actor, input)),
+  );
+
+  server.registerTool(
+    "save_external_metric",
+    {
+      title: "登记外部只读推广指标",
+      description:
+        "登记或同步外部只读推广指标（带 requestId 幂等，需要“确认发布计划”范围）：包括 Meta Ads 广告花费（必须带 currency 币种）、社媒原生指标与 App 内首次打开/首次成功保存事件。",
+      inputSchema: saveExternalMetricInput,
+    },
+    async (input) => tool(() => core.promotion.saveExternalMetric(actor, input)),
   );
 
   server.registerTool(
@@ -483,10 +628,21 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     {
       title: "确认发布",
       description:
-        "确认发布某个版本：需要令牌含“确认发布计划”范围，且该员工有发帖资格。会做发布前检查（正文、图片与授权、账号资格、时间），锁定版本并建立发布任务。这只是提交计划，不代表已经发布。checklist 的四项核验必须真的做过才能填 true。schedule 的 localDate/localTime 是发布账号所在地（America/New_York）的时间；夏令时切换导致的重复时刻需要带 ambiguity（earlier 或 later）。",
+        "确认发布某个版本：需要令牌含“确认发布计划”范围，且该员工有发帖资格。会做发布前检查（正文、图片/视频与授权、账号资格、版位、时间、推广主链接配置），锁定版本并建立发布任务。这只是提交计划，不代表已经发布。checklist 的四项核验必须真的做过才能填 true。schedule 的 localDate/localTime 是发布账号所在地（America/New_York）的时间；夏令时切换导致的重复时刻需要带 ambiguity（earlier 或 later）。",
       inputSchema: confirmPublishInput.shape,
     },
     async (input) => tool(() => core.publishing.confirm(actor, input)),
+  );
+
+  server.registerTool(
+    "confirm_publish_batch",
+    {
+      title: "多目标批量确认或提交人工审批",
+      description:
+        "同一稿件版本一次锁定多个平台与版位目标（如 Instagram Feed / Story 贴纸半自动 / Facebook Page / X 帖子），各目标独立审批、独立登记回执（带 requestId 幂等，需要“确认发布计划”范围）。requireApproval 为 true 时提交进入目标级待人工审批状态。",
+      inputSchema: confirmPublishBatchInput.shape,
+    },
+    async (input) => tool(() => core.publishing.confirmBatch(actor, input)),
   );
 
   server.registerTool(
@@ -494,8 +650,9 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     {
       title: "发布任务列表",
       description:
-        "列出本人的发布任务。tab 可选：pending（待发布）、processing（办理中）、succeeded（已发布）、abnormal（异常）。",
-      inputSchema: listTasksQuery.shape,
+        "列出本人的发布任务。支持 tab（pending/processing/succeeded/abnormal）、status（具体任务状态）、platform（发布平台）、startDate/endDate（上海自然日 YYYY-MM-DD，已发布按实际发布时间，未发布按计划时间，支持未来排期日期）。",
+      // 整份契约传入以保留起止日期与合法日历日的 superRefine 校验
+      inputSchema: listTasksQuery,
     },
     async (input) => tool(() => core.publishing.listTasks(actor, input)),
   );

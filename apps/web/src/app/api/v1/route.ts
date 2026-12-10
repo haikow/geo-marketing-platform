@@ -150,8 +150,9 @@ export async function GET(request: Request) {
       },
       {
         method: "GET",
-        path: "/api/v1/promotion/overview?day=",
-        description: "运营总览：某个上海自然日（不填是今天）当前活动的过程数字和活动级官方结果",
+        path: "/api/v1/promotion/overview?period=recent|day|week|month|year|custom&start=&end=&platform=&contentId=&account=&placement=&trafficType=&publishInstance=&coverageStatus=&mode=",
+        description:
+          "运营总览：V4.11.6 多周期四区推广效果看板（默认最近 7 个自然日，支持日/周/月/年/自定义区间、环比同比及账号/版位/自然付费/发布实例/覆盖状态筛选）",
       },
       {
         method: "GET",
@@ -164,7 +165,18 @@ export async function GET(request: Request) {
         description:
           "确认发布某个版本：发布前检查、锁定版本、建立计划与任务（带 requestId；需要“确认发布计划”范围）",
       },
-      { method: "GET", path: "/api/v1/tasks?tab=&limit=&cursor=", description: "本人的发布任务列表" },
+      {
+        method: "POST",
+        path: "/api/v1/publish/confirm-batch",
+        description:
+          "多目标批量确认或提交人工审批：同一稿件版本一次锁定多个平台与版位目标，各目标独立审批、独立回执（带 requestId；需要“确认发布计划”范围）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/tasks?tab=&status=&platform=&startDate=&endDate=&limit=&cursor=",
+        description:
+          "本人的发布任务列表（支持按自定义上海自然日范围、任务状态与发布平台独立筛选，支持未来计划排期）",
+      },
       { method: "GET", path: "/api/v1/tasks/{id}", description: "发布任务详情：状态、回执与状态流水" },
       {
         method: "POST",
@@ -277,24 +289,6 @@ export async function GET(request: Request) {
       },
       {
         method: "GET",
-        path: "/api/v1/settings/shlink",
-        description:
-          "Shlink 短链服务的当前配置：接口地址、公开前缀、域名、超时，各项来自页面配置还是环境变量（不含密钥明文；需要管理范围）",
-      },
-      {
-        method: "PUT",
-        path: "/api/v1/settings/shlink",
-        description:
-          "保存 Shlink 配置，只传要改的项；apiKey 省略表示不变，传空字符串表示清除（需要管理范围）",
-      },
-      {
-        method: "POST",
-        path: "/api/v1/settings/shlink/test",
-        description:
-          "用提交的配置真的连接一次 Shlink，验证连得上且 API Key 有效。不改动已保存的配置（需要管理范围）",
-      },
-      {
-        method: "GET",
         path: "/api/v1/promotion/platforms",
         description: "推广平台字典（Instagram、TikTok 等），登录后可读",
       },
@@ -311,32 +305,50 @@ export async function GET(request: Request) {
       {
         method: "GET",
         path: "/api/v1/promotion/master-links?contentId=",
-        description: "取某篇稿件对应的主推广链接（需要管理范围）",
+        description: "取本人某篇稿件对应的唯一智能主推广链接及全平台专属地址（content:read）",
       },
       {
         method: "POST",
         path: "/api/v1/promotion/master-links",
-        description: "确保一条主推广链接（带 requestId，幂等；需要管理范围）",
+        description:
+          "为本人稿件创建或复用唯一主推广链接并派生全平台 ?src= 专属地址（带 requestId 幂等；content:write）",
       },
       {
         method: "PUT",
         path: "/api/v1/promotion/master-links/{id}/targets",
-        description: "修改主推广链接的双店目标与归因配置，新建版本（带 requestId；需要管理范围）",
+        description: "修改主推广链接的双店目标与归因配置，生成新配置版本（带 requestId；content:write）",
       },
       {
         method: "PUT",
         path: "/api/v1/promotion/master-links/{id}/channel-targets",
-        description: "设置或更新某个渠道的 iOS/Android 官方活动目标（带 requestId；需要管理范围）",
+        description: "设置或更新某个渠道的 iOS/Android 官方独立活动目标（带 requestId；content:write）",
       },
       {
         method: "POST",
         path: "/api/v1/promotion/master-links/{id}/verify",
-        description: "登记发前双端试跳核验结果（需要管理范围）",
+        description: "登记发前双端试跳核验结果（带 requestId；publish:confirm）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/promotion/mappings?format=json|csv",
+        description: "查询或导出推广编号、主链接、配置版本与各平台派生地址映射表（publish:confirm）",
       },
       {
         method: "POST",
-        path: "/api/v1/promotion/shlink-sync",
-        description: "从 Shlink 拉取访问事件并幂等入库，同步渠道来源（管理员或 publish:confirm 权限）",
+        path: "/api/v1/promotion/reports/csv-preview",
+        description:
+          "预览并校验官方商店报表 CSV（按真实业务键识别新增、重复与更正，不落库；publish:confirm）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/reports/csv-import",
+        description: "核验并幂等导入官方商店报表 CSV（带 requestId，更正保留旧版历史；publish:confirm）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/promotion/external-metrics",
+        description:
+          "登记或同步外部只读指标（Meta Ads 币种花费、社媒原生指标、App 内业务成功事件；带 requestId）",
       },
     ],
     // 推广链路上的三个动作由访客触发，不走鉴权，所以单独列出，也不做成 bot 工具。
@@ -369,8 +381,13 @@ export async function GET(request: Request) {
       {
         method: "GET",
         path: "/promo/{trackingId}",
+        description: "双店选择落地页：设备无法自动识别时让访客手动选 iOS 或 Android。不需要登录",
+      },
+      {
+        method: "GET",
+        path: "/promo/{trackingId}/go?store=ios|android&vid=&src=&pub=",
         description:
-          "双店选择落地页：设备无法自动识别时让访客手动选 iOS 或 Android。不需要登录",
+          "双店选择页上的用户手动选店跳转：保留原始设备 OS，单独记录实际选择的目标商店。不需要登录",
       },
     ],
     mcp: {

@@ -21,23 +21,37 @@ export default async function ContentPage({ params }: PageProps<"/contents/[id]"
     });
   if (!detail) return <AccessRestricted />;
 
-  const [assets, account, catalog, tasks, generation, candidateJob, binding, promotionConfig] =
-    await Promise.all([
-      listAssetsFor(actor),
-      core.catalog.getChannelAccount(),
-      // 没配置产品资料时页面照常可用，只是右侧少一张卡片的内容。
-      core.catalog.getEffectiveCatalog().catch(() => null),
-      // 没有发帖资格的员工读不了任务：对他们隐藏任务面板即可。
-      core.publishing
-        .listTasks(actor, { contentId: id, limit: 20 })
-        .catch(() => ({ items: [], nextCursor: null })),
-      getGenerationContext(actor),
-      // 当天还没处理完的“修改想法”候选：刷新页面后接着显示进度、预览或失败。
-      core.generation.candidateJobFor(actor, id),
-      // 稿件当前的 App 推广入口和受控后台的接入配置：读不到就按普通内容、未配置显示。
-      core.promotion.getBinding(actor, id).catch(() => null),
-      core.promotion.getConfig().catch(() => null),
-    ]);
+  const [
+    assets,
+    account,
+    accounts,
+    catalog,
+    tasks,
+    generation,
+    candidateJob,
+    binding,
+    promotionConfig,
+    masterLink,
+    platforms,
+  ] = await Promise.all([
+    listAssetsFor(actor),
+    core.catalog.getChannelAccount(),
+    core.catalog.listChannelAccounts(),
+    // 没配置产品资料时页面照常可用，只是右侧少一张卡片的内容。
+    core.catalog.getEffectiveCatalog().catch(() => null),
+    // 没有发帖资格的员工读不了任务：对他们隐藏任务面板即可。
+    core.publishing
+      .listTasks(actor, { contentId: id, limit: 20 })
+      .catch(() => ({ items: [], nextCursor: null })),
+    getGenerationContext(actor),
+    // 当天还没处理完的“修改想法”候选：刷新页面后接着显示进度、预览或失败。
+    core.generation.candidateJobFor(actor, id),
+    // 稿件当前的 App 推广入口、唯一主推广链接与全平台字典
+    core.promotion.getBinding(actor, id).catch(() => null),
+    core.promotion.getConfig().catch(() => null),
+    core.promotion.getMasterLinkForContent(actor, id).catch(() => null),
+    core.promotion.listPlatforms(true).catch(() => []),
+  ]);
 
   return (
     <ContentEditor
@@ -46,13 +60,17 @@ export default async function ContentPage({ params }: PageProps<"/contents/[id]"
       detail={detail}
       assets={assets}
       account={account}
+      accounts={accounts}
       tasks={tasks.items}
       canConfirmPublish={actor.scopes.includes("publish:confirm")}
+      isAdmin={actor.scopes.includes("admin")}
       catalog={catalog}
       canRequest={generation.canRequest}
       pollLimitMs={generation.pollLimitMs}
       candidateJob={candidateJob}
       binding={binding}
+      masterLink={masterLink}
+      platforms={platforms}
       promotionConfig={promotionConfig}
     />
   );

@@ -6,13 +6,20 @@
 
 import type { ChannelAccountView, OperateTaskResult, PublishTaskView } from "@geo-platform/core";
 import {
+  APPROVAL_STATUS_LABELS,
   CHANNEL_PLATFORMS,
+  IOS_FALLBACK_MODE_LABELS,
+  isVideoMimeType,
+  PROMOTION_ENTRY_LABELS,
+  PROMOTION_MODE_LABELS,
   type PromotionEntryType,
+  PUBLISH_PLACEMENT_LABELS,
   SOURCE_TYPE_LABELS,
   TASK_EVENT_LABELS,
   TASK_STATUS_LABELS,
   type TaskEvent,
   type TaskStatus,
+  TRAFFIC_TYPE_LABELS,
 } from "@geo-platform/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -41,6 +48,8 @@ const MODE_LABELS = { manual: "人工", api: "API" } as const;
 type DialogKind =
   | "start"
   | "cancel"
+  | "approve"
+  | "reject_approval"
   | "reschedule"
   | "reconcile"
   | "correct"
@@ -64,6 +73,11 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState("");
+  const [approvalNote, setApprovalNote] = useState("已核验目标账号、文案、素材许可与专属推广短链");
+
+  const isStory = task.placement === "story" || task.storySemiAuto;
+  const needsApproval =
+    task.approvalStatus !== "approved" && !["succeeded", "cancelled", "superseded"].includes(task.status);
 
   useEffect(() => {
     // 从编辑器转过来时带着的“操作提示”：只认指向当前任务的，显示一次。
@@ -127,6 +141,22 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
       helper.remove();
     }
     open("copied");
+  }
+
+  async function copyDerivedLink() {
+    const link = task.promotion?.derivedUrl;
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      const helper = document.createElement("textarea");
+      helper.value = link;
+      document.body.append(helper);
+      helper.select();
+      document.execCommand("copy");
+      helper.remove();
+    }
+    toast.success("已复制本平台专属推广链接（含 ?src= 与 ?pub= 锁定尾缀）");
   }
 
   const scheduled = new Date(task.scheduledAt);
@@ -220,14 +250,16 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
       break;
     }
     case "paused":
-      actionRows.push({
-        key: "primary",
-        node: (
-          <Button variant="outline" disabled={pending} onClick={() => run({ action: "resume" })}>
-            恢复任务
-          </Button>
-        ),
-      });
+      if (task.approvalStatus === "approved") {
+        actionRows.push({
+          key: "primary",
+          node: (
+            <Button variant="outline" disabled={pending} onClick={() => run({ action: "resume" })}>
+              恢复任务
+            </Button>
+          ),
+        });
+      }
       secondary(
         <Button variant="outline" onClick={() => open("cancel")}>
           取消任务
@@ -256,7 +288,7 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="发布任务详情"
-        description={`${task.code} · ${task.account.displayName} · ${MODE_LABELS[task.publishMode]} · ${SOURCE_TYPE_LABELS[task.sourceType]}稿`}
+        description={`${task.code} · ${task.account.displayName} · ${PUBLISH_PLACEMENT_LABELS[task.placement]} · ${TRAFFIC_TYPE_LABELS[task.trafficType]} · ${MODE_LABELS[task.publishMode]} · ${SOURCE_TYPE_LABELS[task.sourceType]}稿`}
       >
         {promotion ? (
           <Button render={<Link href={promotionHref(task.id)} />} nativeButton={false}>
@@ -272,12 +304,72 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             {taskPill(task.status)}
+            <StatusPill
+              tone={
+                task.approvalStatus === "approved"
+                  ? "success"
+                  : task.approvalStatus === "rejected"
+                    ? "danger"
+                    : "info"
+              }
+            >
+              {APPROVAL_STATUS_LABELS[task.approvalStatus]}
+            </StatusPill>
             <span>
-              · {scheduleLabel} {task.timezone} · UTC {scheduled.toISOString()}
+              · {PUBLISH_PLACEMENT_LABELS[task.placement]} · {scheduleLabel} {task.timezone} · UTC{" "}
+              {scheduled.toISOString()}
             </span>
           </div>
           {statusNote ? (
             <Notice tone={task.status === "superseded" ? "info" : "warning"}>{statusNote}</Notice>
+          ) : null}
+          {needsApproval ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border border-[#CBE0FA] bg-[#EFF6FF] p-4 text-sm">
+              <div>
+                <p className="font-bold text-[#1D406B]">
+                  目标级人工审批：{APPROVAL_STATUS_LABELS[task.approvalStatus]}
+                </p>
+                <p className="mt-0.5 text-xs text-[#3F5975]">
+                  {task.approvalNote
+                    ? `上次审批意见：${task.approvalNote}`
+                    : "核对本目标平台版位、锁定文案、素材授权与专属推广链接无误后，审批通过即可进入发布办理。"}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                <Button
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => {
+                    setApprovalNote("已核验目标账号、版位、素材许可与专属推广短链");
+                    open("approve");
+                  }}
+                >
+                  审批通过并放行
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => {
+                    setApprovalNote("");
+                    open("reject_approval");
+                  }}
+                >
+                  审批退回
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {isStory ? (
+            <div className="rounded-lg border border-[#DCE6F5] bg-[#F7FAFF] p-3.5 text-xs leading-relaxed text-[#17233D]">
+              <p className="font-bold">Instagram Story 贴纸半自动发布指引</p>
+              <p className="mt-1 text-muted-foreground">
+                ① 下载下方锁定图片或成片视频并在 Instagram App 新建 Story → ② 添加「链接贴纸（Link
+                Sticker）」并粘贴下方锁定的专属短链（自动携带 ?src=instagram&amp;pub={task.code}）→ ③
+                发布后在「登记对账结果」填写 Story 链接；若已过 24 小时归档，可留空链接并填写 Story ID
+                与归档核验说明。
+              </p>
+            </div>
           ) : null}
           {notice ? <Notice>{notice}</Notice> : null}
           {actionRows.length > 0 ? (
@@ -292,6 +384,50 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
         </div>
       </Panel>
 
+      {task.promotion ? (
+        <Panel
+          title="锁定推广配置与本平台专属链接"
+          description="确认发布那一刻锁定的主链接配置版本与本平台派生地址；后续主链接升版本不影响本次任务回执。"
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p>
+              主链接：{task.promotion.promotionCode ?? task.promotion.trackingId}（追踪编号{" "}
+              {task.promotion.trackingId}
+              {task.promotion.configVersion ? ` · 配置 v${task.promotion.configVersion}` : ""}）　｜　入口：
+              {PROMOTION_ENTRY_LABELS[task.promotion.entryType]}　｜　方式：
+              {PROMOTION_MODE_LABELS[task.promotion.mode]}　｜　iOS 策略：
+              {IOS_FALLBACK_MODE_LABELS[task.promotion.iosFallbackMode]}
+            </p>
+            {task.promotion.derivedUrl ? (
+              <code className="block rounded-md bg-[#F2F7FF] px-3 py-2 font-mono text-xs break-all text-[#0F3D7A]">
+                {task.promotion.derivedUrl}
+              </code>
+            ) : null}
+            <div className="flex flex-wrap gap-2.5">
+              {task.promotion.derivedUrl ? (
+                <Button size="sm" variant="outline" onClick={() => void copyDerivedLink()}>
+                  复制本平台专属推广链接
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link href={promotionHref(task.id)} />}
+                nativeButton={false}
+              >
+                查看推广链路与效果
+              </Button>
+              <a
+                href="/api/v1/promotion/mappings?format=csv"
+                className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent"
+              >
+                导出映射对照 CSV
+              </a>
+            </div>
+          </div>
+        </Panel>
+      ) : null}
+
       <Panel title="锁定稿件">
         <div className="flex flex-col gap-3">
           <p className="text-sm">
@@ -304,16 +440,28 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
           ) : null}
           {task.version.assets.length > 0 ? (
             <ul className="flex flex-wrap gap-3">
-              {task.version.assets.map((asset) => (
-                <li key={asset.id} className="w-36">
-                  {/* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */}
-                  <img
-                    src={asset.url}
-                    alt={asset.licenseSource}
-                    className="h-24 w-36 rounded-md border object-cover"
-                  />
-                </li>
-              ))}
+              {task.version.assets.map((asset) =>
+                asset.kind === "video" || isVideoMimeType(asset.mimeType) ? (
+                  <li key={asset.id} className="w-48">
+                    {/* biome-ignore lint/a11y/useMediaCaption: 锁定视频预览 */}
+                    <video
+                      src={asset.url}
+                      controls
+                      preload="metadata"
+                      className="h-28 w-48 rounded-md border bg-black object-cover"
+                    />
+                  </li>
+                ) : (
+                  <li key={asset.id} className="w-36">
+                    {/* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */}
+                    <img
+                      src={asset.url}
+                      alt={asset.licenseSource}
+                      className="h-24 w-36 rounded-md border object-cover"
+                    />
+                  </li>
+                ),
+              )}
             </ul>
           ) : null}
           <p className="text-sm text-muted-foreground">
@@ -333,7 +481,7 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
               </span>
             </div>
             {postUrl && /^https?:\/\//.test(postUrl) ? (
-              <div>
+              <div className="flex flex-wrap items-center gap-3 text-sm">
                 <a
                   href={postUrl}
                   target="_blank"
@@ -342,7 +490,14 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
                 >
                   查看原帖 ↗
                 </a>
+                {task.receipt.postId ? (
+                  <span className="text-xs text-muted-foreground">帖子 ID：{task.receipt.postId}</span>
+                ) : null}
               </div>
+            ) : task.receipt.postId ? (
+              <p className="text-sm text-[#1D406B]">
+                Story 24 小时到期归档证据键：<code className="font-mono">{task.receipt.postId}</code>
+              </p>
             ) : null}
           </div>
         </Panel>
@@ -440,32 +595,98 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
       </AppDialog>
 
       <AppDialog
+        open={dialog === "approve" || dialog === "reject_approval"}
+        onOpenChange={(next) => {
+          if (!next && !pending) close();
+        }}
+        size="sm"
+        title={dialog === "approve" ? "审批通过并放行目标任务" : "退回目标发布审批"}
+        description={`${task.code} · ${task.account.displayName} · ${PUBLISH_PLACEMENT_LABELS[task.placement]}`}
+        footerLeft={
+          <Button variant="outline" onClick={close} disabled={pending}>
+            取消
+          </Button>
+        }
+        footer={
+          <Button
+            disabled={pending || !approvalNote.trim()}
+            onClick={() =>
+              run({
+                action: dialog === "approve" ? "approve" : "reject_approval",
+                note: approvalNote.trim(),
+              })
+            }
+          >
+            {pending ? "提交中…" : dialog === "approve" ? "确认审批通过" : "确认退回"}
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="approval-note">
+            {dialog === "approve" ? "审批核验意见" : "退回修改原因（仅影响当前目标任务）"}
+          </Label>
+          <Textarea
+            id="approval-note"
+            rows={3}
+            maxLength={300}
+            value={approvalNote}
+            onChange={(event) => setApprovalNote(event.target.value)}
+            placeholder={
+              dialog === "approve"
+                ? "例如：文案、素材授权与本渠道专属短链核验通过"
+                : "例如：该平台文案需精简，退回修改"
+            }
+          />
+        </div>
+        {actionError ? (
+          <p role="alert" className="text-sm text-[#A42C25]">
+            {actionError}
+          </p>
+        ) : null}
+      </AppDialog>
+
+      <AppDialog
         open={dialog === "assets"}
         onOpenChange={(next) => {
           if (!next) close();
         }}
-        title="锁定授权图"
+        title="锁定授权素材（图片 / 视频）"
         footerLeft={
           <Button variant="outline" onClick={close}>
-            取消
+            关闭
           </Button>
         }
       >
         <ul className="flex flex-col gap-3">
           {task.version.assets.map((asset) => (
-            <li key={asset.id} className="flex flex-col gap-1">
-              {/* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */}
-              <img
-                src={asset.url}
-                alt={asset.licenseSource}
-                className="h-24 w-40 rounded-md border object-cover"
-              />
-              <span>
-                {asset.licenseSource} ·{" "}
-                {asset.licenseType === "long_term"
-                  ? "长期授权"
-                  : `许可至 ${formatDate(asset.licenseValidUntil)}`}
-              </span>
+            <li key={asset.id} className="flex flex-col gap-1.5">
+              {asset.kind === "video" || isVideoMimeType(asset.mimeType) ? (
+                // biome-ignore lint/a11y/useMediaCaption: 锁定视频预览
+                <video
+                  src={asset.url}
+                  controls
+                  preload="metadata"
+                  className="h-36 w-64 rounded-md border bg-black object-cover"
+                />
+              ) : (
+                // biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定
+                <img
+                  src={asset.url}
+                  alt={asset.licenseSource}
+                  className="h-24 w-40 rounded-md border object-cover"
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span>
+                  {asset.licenseSource} ·{" "}
+                  {asset.licenseType === "long_term"
+                    ? "长期授权"
+                    : `许可至 ${formatDate(asset.licenseValidUntil)}`}
+                </span>
+                <a href={asset.url} download className="text-[#095DC2] hover:underline">
+                  下载原文件 ↗
+                </a>
+              </div>
             </li>
           ))}
         </ul>

@@ -140,23 +140,40 @@ export async function seedCatalog(): Promise<void> {
       }
     }
 
-    const account = (
-      await tx
-        .select({ id: channelAccountTable.id })
-        .from(channelAccountTable)
-        .where(
-          and(eq(channelAccountTable.platform, "instagram"), eq(channelAccountTable.handle, "@aigutta.demo")),
-        )
-    )[0];
-    if (!account) {
-      // Meta API 准入结论未出：默认待准入，只开放人工发帖。
-      await tx.insert(channelAccountTable).values({
+    const defaultAccounts = [
+      {
         platform: "instagram",
         handle: "@aigutta.demo",
         displayName: "Instagram Business（演示账号）",
-        apiStatus: "pending",
-        manualEnabled: true,
-      });
+      },
+      {
+        platform: "facebook",
+        handle: "aigutta.page",
+        displayName: "Facebook Page（演示主页）",
+      },
+      {
+        platform: "x",
+        handle: "@aigutta_us",
+        displayName: "X 官方账号（演示账号）",
+      },
+    ];
+    for (const acc of defaultAccounts) {
+      const existingAcc = (
+        await tx
+          .select({ id: channelAccountTable.id })
+          .from(channelAccountTable)
+          .where(
+            and(eq(channelAccountTable.platform, acc.platform), eq(channelAccountTable.handle, acc.handle)),
+          )
+      )[0];
+      if (!existingAcc) {
+        // 官方 API 准入结论未出：默认待准入，只开放人工发帖与 Story 半自动办理。
+        await tx.insert(channelAccountTable).values({
+          ...acc,
+          apiStatus: "pending",
+          manualEnabled: true,
+        });
+      }
     }
 
     // 确认发布要求至少带一张图：演示与试用流程靠这几张占位图走通。

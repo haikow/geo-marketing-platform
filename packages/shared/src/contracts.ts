@@ -3,8 +3,17 @@
 
 import { z } from "zod";
 import { contentDisplayStatuses } from "./content.ts";
-import { publishModeSchema, sourceTypes } from "./enums.ts";
+import {
+  publishModeSchema,
+  publishPlacementSchema,
+  publishPlacements,
+  sourceTypes,
+  trafficTypeSchema,
+  trafficTypes,
+} from "./enums.ts";
+import { taskStatuses } from "./publish.ts";
 import { SCOPES } from "./scopes.ts";
+import { isValidYmd, overviewPeriodTypes } from "./time.ts";
 
 export const LIMITS = {
   title: 120,
@@ -61,25 +70,32 @@ export const listContentsQuery = z.object({
 });
 export type ListContentsQuery = z.output<typeof listContentsQuery>;
 
-/** 上传图片的大小上限。P0 只做图片，正文配图用不到更大的文件。 */
+/** 上传图片与已有视频的大小上限（PRD MVP-03/04：支持授权图片与已有视频上传选用）。 */
 export const ASSET_MAX_BYTES = 8 * 1024 * 1024;
-export const assetMimeTypes = ["image/jpeg", "image/png", "image/webp"] as const;
+export const VIDEO_ASSET_MAX_BYTES = 64 * 1024 * 1024;
+export const imageMimeTypes = ["image/jpeg", "image/png", "image/webp"] as const;
+export const videoMimeTypes = ["video/mp4", "video/webm", "video/quicktime"] as const;
+export const assetMimeTypes = [...imageMimeTypes, ...videoMimeTypes] as const;
 export type AssetMimeType = (typeof assetMimeTypes)[number];
+
+export function isVideoMimeType(mimeType: string): boolean {
+  return (videoMimeTypes as readonly string[]).includes(mimeType);
+}
+
 /**
- * 素材登记的用途（PRD 3.4.3：上传或选用时登记许可、用途和有效期）。
- * P0 只发 Instagram 图文一种形态，所以是固定值；以后有了别的用途再变成可选项。
+ * 素材登记的默认用途（PRD 3.4.3：上传或选用时登记许可、用途和有效期）。
  */
 export const ASSET_PURPOSE = "社媒图文";
 
 /**
- * 上传已获授权的图片（交互原型 02.02）。文件内容用 base64 放在请求体里，
+ * 上传已获授权的图片或已有视频（交互原型 02.02 / V4.11.6）。文件内容用 base64 放在请求体里，
  * 页面脚本和 bot 客户端走同一种写法。许可来源必填，有效期与长期授权至少填一项。
  */
 export const assetUploadInput = z.object({
   requestId: uuid,
-  fileName: z.string().trim().min(1, "请选择图片文件").max(120),
-  mimeType: z.enum(assetMimeTypes, { error: "仅支持 JPG、PNG、WebP 图片" }),
-  dataBase64: z.string().min(1, "请选择图片文件"),
+  fileName: z.string().trim().min(1, "请选择图片或视频文件").max(120),
+  mimeType: z.enum(assetMimeTypes, { error: "仅支持 JPG、PNG、WebP 图片或 MP4、WebM、MOV 视频" }),
+  dataBase64: z.string().min(1, "请选择图片或视频文件"),
   licenseSource: z.string().trim().min(1, "请填写许可来源").max(100),
   longTerm: z.boolean().default(false),
   /** 不长期授权时必填，形如 YYYY-MM-DD；已过去的日期不能上传 */
@@ -235,49 +251,6 @@ export type LlmSettingsInput = z.output<typeof llmSettingsInput>;
 export const llmTestInput = llmSettingsFields;
 export type LlmTestInput = z.output<typeof llmTestInput>;
 
-// ---- Shlink 自托管短链服务接入（管理员在页面或受控命令行配置）----
-
-const shlinkSettingsFields = z.object({
-  /** Shlink 管理接口根地址，例如 http://127.0.0.1:8080；传空字符串清除，回退环境变量 */
-  baseUrl: z
-    .union([
-      z.literal(""),
-      z.url().refine((value) => /^https?:\/\//i.test(value), "Shlink 接口地址只支持 http 或 https"),
-    ])
-    .optional(),
-  /** 省略表示保持不变；传空字符串表示清除，回退环境变量 */
-  apiKey: z
-    .string()
-    .max(400, "API Key 太长")
-    .refine((value) => value === "" || value.trim() !== "", "API Key 不能只有空格")
-    .transform((value) => value.trim())
-    .optional(),
-  /** 对外公开短链访问前缀，例如 https://go.example.com；传空字符串清除 */
-  publicUrl: z
-    .union([
-      z.literal(""),
-      z.url().refine((value) => /^https?:\/\//i.test(value), "公开短链前缀只支持 http 或 https"),
-    ])
-    .optional(),
-  /** 可选：Shlink 多域名下指定的短链域名 */
-  domain: z.string().trim().max(200, "域名最多 200 个字符").optional(),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(1000, "超时时间至少 1 秒")
-    .max(60_000, "超时时间最多 60 秒")
-    .optional(),
-});
-
-export const shlinkSettingsInput = shlinkSettingsFields.refine(
-  (value) => Object.values(value).some((field) => field !== undefined),
-  { message: "没有要修改的内容" },
-);
-export type ShlinkSettingsInput = z.output<typeof shlinkSettingsInput>;
-
-export const shlinkTestInput = shlinkSettingsFields;
-export type ShlinkTestInput = z.output<typeof shlinkTestInput>;
-
 // ---- 确认发布与发布任务（PRD 3.4.7 / 4.3 / 4.4）----
 
 /**
@@ -328,11 +301,44 @@ export const confirmPublishInput = z.object({
   requestId: uuid,
   /** 基于哪个版本确认；与当前版本不一致时拒绝 */
   versionId: uuid,
+  /** 目标渠道账号；不传时默认取首个预置账号以兼容单目标调用 */
+  accountId: uuid.optional(),
+  /** 发布版位（如 feed / story / reels / page_feed / x_post） */
+  placement: publishPlacementSchema.optional(),
+  /** 自然分发或付费推广 */
+  trafficType: trafficTypeSchema.optional(),
+  /** Instagram Story 贴纸半自动办理标记 */
+  storySemiAuto: z.boolean().optional(),
+  /** 是否进入“待人工审批”状态（为 true 时需审批通过后才派发执行） */
+  requireApproval: z.boolean().optional(),
   publishMode: publishModeSchema,
   schedule: publishScheduleInput,
   checklist: publishChecklistInput,
 });
 export type ConfirmPublishInput = z.output<typeof confirmPublishInput>;
+
+/** V4.11.6 多目标批量提交审批或确认发布：每个目标独立锁定账号、版位、方式、时间与渠道短链。 */
+export const publishTargetItemInput = z.object({
+  accountId: uuid,
+  placement: publishPlacementSchema.default("feed"),
+  publishMode: publishModeSchema,
+  trafficType: trafficTypeSchema.default("organic"),
+  storySemiAuto: z.boolean().default(false),
+  schedule: publishScheduleInput,
+});
+export type PublishTargetItemInput = z.output<typeof publishTargetItemInput>;
+
+export const confirmPublishBatchInput = z.object({
+  requestId: uuid,
+  versionId: uuid,
+  targets: z
+    .array(publishTargetItemInput)
+    .min(1, "请至少选择一个发布目标")
+    .max(10, "单次最多提交 10 个发布目标"),
+  requireApproval: z.boolean().default(false),
+  checklist: publishChecklistInput,
+});
+export type ConfirmPublishBatchInput = z.output<typeof confirmPublishBatchInput>;
 
 /**
  * 改期 / 切换发布方式（PRD 3.4.8、4.4）：只有从未开始的任务可以改，
@@ -341,6 +347,9 @@ export type ConfirmPublishInput = z.output<typeof confirmPublishInput>;
 export const rescheduleTaskInput = z.object({
   requestId: uuid,
   publishMode: publishModeSchema,
+  placement: publishPlacementSchema.optional(),
+  trafficType: trafficTypeSchema.optional(),
+  storySemiAuto: z.boolean().optional(),
   schedule: publishScheduleInput,
   checklist: publishChecklistInput,
 });
@@ -366,9 +375,10 @@ export const correctionReason = z
 export const correctReceiptInput = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("link_or_time"),
-    postUrl: z.url().max(500, "帖子链接过长"),
+    /** Story 24 小时到期无公开链接时允许留空，但必须提供 postId 唯一证据键与更正说明 */
+    postUrl: z.union([z.literal(""), z.url().max(500, "帖子链接过长")]).default(""),
     actualAt: z.iso.datetime(),
-    postId: z.string().trim().min(1).max(200).optional(),
+    postId: z.string().trim().max(200).optional(),
     reason: correctionReason,
   }),
   z.object({ kind: z.literal("not_published"), reason: correctionReason }),
@@ -379,15 +389,25 @@ export type CorrectReceiptInput = z.output<typeof correctReceiptInput>;
 export const operateTaskInput = z.discriminatedUnion("action", [
   /** 开始人工办理：待人工发布 → 待对账 */
   z.object({ action: z.literal("start") }),
-  /** 登记原帖回执：→ 成功。还没点“开始办理”也可以直接登记，后台会补记办理过程 */
+  /** 登记原帖回执：→ 成功。Story 到期无公开 URL 时允许仅凭唯一证据键 postId + 证据说明 reason 登记 */
   z.object({
     action: z.literal("record_receipt"),
-    postUrl: z.url().max(500, "帖子链接过长"),
+    postUrl: z.union([z.literal(""), z.url().max(500, "帖子链接过长")]).default(""),
     /** 实际发布时间（ISO 8601） */
     actualAt: z.iso.datetime(),
-    postId: z.string().trim().min(1).max(200).optional(),
+    postId: z.string().trim().max(200).optional(),
     /** 核对证据或原因，随流水保存 */
     reason: z.string().trim().max(300, "说明最多 300 个字符").default(""),
+  }),
+  /** 人工审批通过（针对待人工审批或需重新审批的目标任务） */
+  z.object({
+    action: z.literal("approve"),
+    note: z.string().trim().min(1, "请填写审批核验意见").max(300, "审批意见最多 300 个字符"),
+  }),
+  /** 人工审批退回 */
+  z.object({
+    action: z.literal("reject_approval"),
+    note: z.string().trim().min(1, "请填写退回原因").max(300, "退回原因最多 300 个字符"),
   }),
   /** 对账确认未发：回到待发布。必须留下核对经过，不能空着 */
   z.object({
@@ -411,14 +431,40 @@ export const operateTaskInput = z.discriminatedUnion("action", [
 ]);
 export type OperateTaskInput = z.output<typeof operateTaskInput>;
 
-export const listTasksQuery = z.object({
-  tab: z.enum(["pending", "processing", "succeeded", "abnormal"]).optional(),
-  /** 只看某一篇稿件的任务 */
-  contentId: uuid.optional(),
-  limit: z.number().int().min(1).max(100).default(20),
-  /** 上一页最后一条的业务序号 */
-  cursor: z.number().int().positive().optional(),
-});
+export const listTasksQuery = z
+  .object({
+    tab: z.enum(["pending", "processing", "succeeded", "abnormal"]).optional(),
+    /** V4.11.6 按具体任务状态筛选 */
+    status: z.enum(taskStatuses).optional(),
+    /** V4.11.6 按发布平台（渠道标识）筛选 */
+    platform: z.string().trim().toLowerCase().max(48).optional(),
+    /** V4.11.6 自定义开始日期（上海自然日 YYYY-MM-DD，允许未来计划日期） */
+    startDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "开始日期格式应为 YYYY-MM-DD")
+      .optional(),
+    /** V4.11.6 自定义结束日期（上海自然日 YYYY-MM-DD，允许未来计划日期） */
+    endDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "结束日期格式应为 YYYY-MM-DD")
+      .optional(),
+    /** 只看某一篇稿件的任务 */
+    contentId: uuid.optional(),
+    limit: z.number().int().min(1).max(100).default(20),
+    /** 上一页最后一条的业务序号 */
+    cursor: z.number().int().positive().optional(),
+  })
+  .superRefine((q, ctx) => {
+    if (q.startDate && !isValidYmd(q.startDate)) {
+      ctx.addIssue({ code: "custom", path: ["startDate"], message: "请选择完整、有效的开始日期" });
+    }
+    if (q.endDate && !isValidYmd(q.endDate)) {
+      ctx.addIssue({ code: "custom", path: ["endDate"], message: "请选择完整、有效的结束日期" });
+    }
+    if (q.startDate && q.endDate && q.endDate < q.startDate) {
+      ctx.addIssue({ code: "custom", path: ["endDate"], message: "开始日期不能晚于结束日期" });
+    }
+  });
 export type ListTasksQuery = z.output<typeof listTasksQuery>;
 
 // ---- 模型输出结构（PRD 5.1：标题、正文、可选标签、事实引用/待核验项）----
@@ -622,6 +668,18 @@ function optionalUrl(label: string) {
   );
 }
 
+/** 可选覆盖网址：不传时保持 undefined（继承受控后台预置值），传空串时按 null 处理。 */
+function optionalOverrideUrl(label: string) {
+  return z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    z
+      .url({ error: `${label}不是有效的网址，请检查或留空` })
+      .max(500)
+      .nullable()
+      .optional(),
+  );
+}
+
 /** Apple 活动降级模式：campaign 使用官方活动归因；plain_store_clicks_only 仅统计点击不归因（PRD 3.5.5.1 #8）。 */
 export const iosFallbackModes = ["campaign", "plain_store_clicks_only"] as const;
 export type IosFallbackMode = (typeof iosFallbackModes)[number];
@@ -655,7 +713,10 @@ export const appPromotionConfigInput = z.object({
   androidStoreUrl: optionalUrl("Google Play 商店地址"),
   landingUrl: optionalUrl("落地页地址"),
   shortLinkDomain: z.string().trim().max(255).default(""),
-  allowedStoreHosts: z.array(z.string().trim().min(1).max(200)).max(20).default([...DEFAULT_ALLOWED_STORE_HOSTS]),
+  allowedStoreHosts: z
+    .array(z.string().trim().min(1).max(200))
+    .max(20)
+    .default([...DEFAULT_ALLOWED_STORE_HOSTS]),
   /** not_connected 未接入 / pending 待核验 / verified 已核验 */
   integrationStatus: z.enum(["not_connected", "pending", "verified"]).default("not_connected"),
   note: z.string().trim().max(500).default(""),
@@ -676,14 +737,31 @@ export const PROMOTION_ENTRY_LABELS: Record<PromotionEntryType, string> = {
   shared_home: "共用主页入口",
 };
 
+export const promotionModes = ["direct", "landing"] as const;
+export type PromotionMode = (typeof promotionModes)[number];
+export const PROMOTION_MODE_LABELS: Record<PromotionMode, string> = {
+  direct: "智能链接按设备直跳",
+  landing: "落地页中转（可选）",
+};
+
 /**
  * 发布目的（带 requestId）：none 是普通内容，按原流程确认发布，会停用这篇稿件当前的推广入口；
- * 其余是 App 推广，绑定对应的入口。
+ * 其余是 App 推广，绑定对应的入口（direct 按设备直跳双店，landing 经过落地页）。
  */
 export const bindPromotionInput = z.object({
   requestId: uuid,
   contentId: uuid,
   entryType: z.enum(["none", ...promotionEntryTypes], { error: "请选择发布目的：普通内容或 App 推广" }),
+  mode: z.enum(promotionModes).optional(),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9][a-z0-9_-]{1,47}$/, "短链路径只能用小写字母、数字、下划线或连字符，2 到 48 位")
+    .optional(),
+  iosStoreUrl: optionalOverrideUrl("App Store 官方推广链接"),
+  androidStoreUrl: optionalOverrideUrl("Google Play 官方推广链接"),
+  iosFallbackMode: z.enum(iosFallbackModes).optional(),
 });
 export type BindPromotionInput = z.output<typeof bindPromotionInput>;
 
@@ -797,21 +875,37 @@ export const saveStoreReportInput = z
   });
 export type SaveStoreReportInput = z.output<typeof saveStoreReportInput>;
 
-/** 运营总览按上海自然日与多周期（日/周/月/年/自定义）查看推广数据；不传时默认最近 7 个自然日（含今日）（PRD 3.2.7）。 */
+/** 运营总览按上海自然日与多周期（最近7天/日/周/月/年/自定义）查看推广数据；不传时默认最近 7 个自然日（含今日）（PRD 3.2.7）。 */
 export const promotionOverviewQuery = z
   .object({
     day: ymd.optional(),
-    period: z.enum(["day", "week", "month", "year", "custom"]).optional(),
+    period: z.enum(overviewPeriodTypes).optional(),
     start: ymd.optional(),
     end: ymd.optional(),
     platform: z.string().trim().max(48).optional(),
     contentId: uuid.optional(),
+    account: z.string().trim().max(120).optional(),
+    placement: z.enum(["all", ...publishPlacements]).optional(),
+    trafficType: z.enum(["all", ...trafficTypes]).optional(),
+    publishInstance: z.string().trim().max(64).optional(),
+    coverageStatus: z.enum(["all", "verified", "pending", "insufficient", "no_access"]).optional(),
     mode: z.enum(["all", "direct", "landing"]).optional(),
+    sourceDetection: z.enum(["all", "valid_src", "unrecognized"]).optional(),
     sortBy: z.enum(["visits", "ios_installs", "android_acquisitions"]).optional(),
+    videoSortBy: z.enum(["visits", "platforms", "instances"]).optional(),
   })
   .superRefine((q, ctx) => {
+    if (q.day && !isValidYmd(q.day)) {
+      ctx.addIssue({ code: "custom", path: ["day"], message: "请选择有效的日期" });
+    }
+    if (q.start && !isValidYmd(q.start)) {
+      ctx.addIssue({ code: "custom", path: ["start"], message: "请选择完整、有效的开始日期" });
+    }
+    if (q.end && !isValidYmd(q.end)) {
+      ctx.addIssue({ code: "custom", path: ["end"], message: "请选择完整、有效的结束日期" });
+    }
     if (q.start && q.end && q.end < q.start) {
-      ctx.addIssue({ code: "custom", path: ["end"], message: "结束日期不能早于开始日期" });
+      ctx.addIssue({ code: "custom", path: ["end"], message: "开始日期不能晚于结束日期" });
     }
   });
 export type PromotionOverviewQuery = z.output<typeof promotionOverviewQuery>;
@@ -824,6 +918,11 @@ export const RESERVED_SOURCE_CODES = new Set([
   "unknown",
   "unrecognized",
   "direct",
+  "src",
+  "pub",
+  "store",
+  "ios",
+  "android",
   "admin",
   "api",
   "system",
@@ -857,7 +956,12 @@ export const updatePromotionPlatformInput = z
   .refine((v) => v.displayName !== undefined || v.enabled !== undefined, { message: "没有要修改的内容" });
 export type UpdatePromotionPlatformInput = z.output<typeof updatePromotionPlatformInput>;
 
-export const attributionScopes = ["content_platform", "content", "shared_campaign", "plain_store_clicks_only"] as const;
+export const attributionScopes = [
+  "content_platform",
+  "content",
+  "shared_campaign",
+  "plain_store_clicks_only",
+] as const;
 export type AttributionScope = (typeof attributionScopes)[number];
 export const ATTRIBUTION_SCOPE_LABELS: Record<AttributionScope, string> = {
   content_platform: "内容 × 平台独立活动",
@@ -871,6 +975,7 @@ export const ensureMasterLinkInput = z.object({
   requestId: uuid,
   contentId: uuid,
   entryType: z.enum(promotionEntryTypes).default("post"),
+  mode: z.enum(promotionModes).default("direct"),
   /** 可选自定义短链路径（如 grad-a）；不填时由系统按内容/活动生成稳定短码 */
   slug: z
     .string()
@@ -933,23 +1038,11 @@ export const verifyMasterLinkInput = z.object({
 });
 export type VerifyMasterLinkInput = z.output<typeof verifyMasterLinkInput>;
 
-/** 同步 Shlink 访问事件。 */
-export const syncShlinkVisitsInput = z.object({
-  masterLinkId: uuid.optional(),
-});
-export type SyncShlinkVisitsInput = z.output<typeof syncShlinkVisitsInput>;
-
 /**
  * 外部指标同步/导入（Meta Ads 只读、社媒原生指标、App 内分析；PRD 3.5.5.3）。
  * 同一 canonicalKey 只保留最新核验版本，不叠加重复导入。
  */
-export const externalMetricSources = [
-  "meta_ads",
-  "instagram",
-  "facebook",
-  "x",
-  "app_analytics",
-] as const;
+export const externalMetricSources = ["meta_ads", "instagram", "facebook", "x", "app_analytics"] as const;
 export type ExternalMetricSource = (typeof externalMetricSources)[number];
 
 export const saveExternalMetricInput = z
@@ -1000,3 +1093,28 @@ export const saveExternalMetricInput = z
     }
   });
 export type SaveExternalMetricInput = z.output<typeof saveExternalMetricInput>;
+
+/** 官方商店报告 CSV 预览校验（不落库，返回逐行校验、重复与更正识别，PRD 3.5.5.3）。 */
+export const previewStoreReportsCsvInput = z.object({
+  csv: z.string().trim().min(1, "请上传或粘贴 CSV 内容").max(500_000, "CSV 内容超过限制"),
+});
+export type PreviewStoreReportsCsvInput = z.output<typeof previewStoreReportsCsvInput>;
+
+/** 官方商店报告 CSV 核验导入（带 requestId 幂等，按真实业务键去重并保留更正历史）。 */
+export const importStoreReportsCsvInput = z.object({
+  requestId: uuid,
+  csv: z.string().trim().min(1, "请上传或粘贴 CSV 内容").max(500_000, "CSV 内容超过限制"),
+  note: z.string().trim().min(1, "请填写核验意见或更正原因").max(500, "核验说明最多 500 个字符"),
+});
+export type ImportStoreReportsCsvInput = z.output<typeof importStoreReportsCsvInput>;
+
+/** 双端选择页上的用户手动选店动作：保留原始访问 OS，单独记录实际目标商店（PRD 3.5.5.2 #6）。 */
+export const dualStoreChoiceInput = z.object({
+  code: promotionCode,
+  targetStore: z.enum(storePlatforms),
+  visitEventId: uuid.optional(),
+  src: z.string().trim().max(48).optional(),
+  pub: z.string().trim().max(80).optional(),
+  test: z.boolean().default(false),
+});
+export type DualStoreChoiceInput = z.output<typeof dualStoreChoiceInput>;

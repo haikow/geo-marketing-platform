@@ -25,6 +25,7 @@ const EVENT_LABELS: Record<PromotionEventView["kind"], string> = {
   entry_visit: "入口访问",
   landing_arrival: "落地页到达",
   store_click: "商店跳转",
+  smart_visit: "智能短链访问",
 };
 
 const MISSING_REASONS: Record<StoreReportView["status"], string> = {
@@ -156,10 +157,21 @@ export function storeLines(
   return level === "post" ? postStoreLines(platform, figures) : campaignStoreLines(platform, figures);
 }
 
-/** 跳转记录里一行的结果：计入的写次数，排除的写原因。 */
+/** 跳转记录里一行的结果：计入的写次数与渠道/设备明细，排除的写原因。 */
 export function eventResultText(event: PromotionEventView): string {
   const label = EVENT_LABELS[event.kind];
-  return event.counted ? `${label}，计入 1 次` : `${label}：${event.excludeReason || "不计入统计"}`;
+  const extras: string[] = [];
+  if (event.kind === "smart_visit") {
+    extras.push(`渠道 ${event.sourceCode ?? "未识别"}`);
+    if (event.os) extras.push(`设备 ${event.os}`);
+    if (event.targetStore) extras.push(`目标 ${event.targetStore}`);
+    if (event.referrerHost) extras.push(`Referer ${event.referrerHost}`);
+    if (event.configVersion) extras.push(`v${event.configVersion}`);
+  }
+  const detail = extras.length > 0 ? `（${extras.join(" · ")}）` : "";
+  return event.counted
+    ? `${label}${detail}，计入 1 次`
+    : `${label}${detail}：${event.excludeReason || "不计入统计"}`;
 }
 
 /** YYYY-MM-DD → MM/DD，和交互原型的写法一致。 */

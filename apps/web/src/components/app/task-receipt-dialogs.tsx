@@ -29,10 +29,13 @@ function shanghaiToIso(value: string): string | null {
 
 interface ReceiptFieldsProps {
   handle: string;
+  isStory: boolean;
   actualAt: string;
   onActualAtChange: (value: string) => void;
   postUrl: string;
   onPostUrlChange: (value: string) => void;
+  postId: string;
+  onPostIdChange: (value: string) => void;
   checked: boolean;
   onCheckedChange: (value: boolean) => void;
   /** 勾选框旁的确认语 */
@@ -40,13 +43,16 @@ interface ReceiptFieldsProps {
   urlRef: RefObject<HTMLInputElement | null>;
 }
 
-/** 核对账号（只读）、实际时间、原帖链接和核对确认，两个回执弹窗共用。 */
+/** 核对账号（只读）、实际时间、原帖链接/Story 归档证据键和核对确认，两个回执弹窗共用。 */
 function ReceiptFields({
   handle,
+  isStory,
   actualAt,
   onActualAtChange,
   postUrl,
   onPostUrlChange,
+  postId,
+  onPostIdChange,
   checked,
   onCheckedChange,
   confirmLabel,
@@ -70,14 +76,32 @@ function ReceiptFields({
         </div>
       </div>
       <div className="flex flex-col gap-1">
-        <Label htmlFor="receipt-url">原帖 URL</Label>
+        <Label htmlFor="receipt-url">
+          {isStory ? "Story 公开链接（24 小时到期已归档可留空）" : "原帖 URL"}
+        </Label>
         <Input
           ref={urlRef}
           id="receipt-url"
           type="url"
           value={postUrl}
           onChange={(event) => onPostUrlChange(event.target.value)}
-          placeholder="https://www.instagram.com/p/…"
+          placeholder={
+            isStory
+              ? "https://www.instagram.com/stories/...（若已超过 24h 到期可留空）"
+              : "https://www.instagram.com/p/…"
+          }
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="receipt-post-id">
+          {isStory ? "Story ID / 唯一归档证据键（无公开链接时必填）" : "平台帖子 ID（可选）"}
+        </Label>
+        <Input
+          id="receipt-post-id"
+          value={postId}
+          maxLength={200}
+          onChange={(event) => onPostIdChange(event.target.value)}
+          placeholder={isStory ? "例如：IG-STORY-ARCHIVE-20260410-01" : "选填：平台原生帖子编号"}
         />
       </div>
       <Label htmlFor="receipt-checked" className="font-normal">
@@ -162,9 +186,11 @@ interface DialogProps {
  * 找到有效原帖就登记唯一有效回执；确认未发要留下证据，任务回到待发布；仍无法确认则保持待对账。
  */
 export function ReconcileDialog({ task, onDone }: DialogProps) {
+  const isStory = task.placement === "story" || task.storySemiAuto;
   const [outcome, setOutcome] = useState<Outcome>("published");
   const [actualAt, setActualAt] = useState("");
   const [postUrl, setPostUrl] = useState("");
+  const [postId, setPostId] = useState("");
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
   const [rejected, setRejected] = useState(false);
@@ -181,15 +207,19 @@ export function ReconcileDialog({ task, onDone }: DialogProps) {
     if (pending) return;
     setError(null);
     setRejected(false);
-    // 这里只查最常见的问题；账号是否相符、链接是否重复由服务端核对。
+    // 这里只查最常见的问题；账号是否相符、链接或证据键是否重复由服务端核对。
     if (!checked) {
       setError("请先在平台上核对，再勾选确认");
       return;
     }
     let body: Record<string, unknown>;
     if (outcome === "published") {
-      if (!postUrl.trim()) {
+      if (!postUrl.trim() && !isStory) {
         setError("请填写原帖 URL");
+        return;
+      }
+      if (!postUrl.trim() && isStory && (!postId.trim() || !reason.trim())) {
+        setError("Story 已过期无公开链接时，请填写 Story ID / 归档证据键并在下方补充核对说明");
         return;
       }
       const iso = actualAt ? shanghaiToIso(actualAt) : null;
@@ -197,7 +227,13 @@ export function ReconcileDialog({ task, onDone }: DialogProps) {
         setError("请选择实际发布时间");
         return;
       }
-      body = { action: "record_receipt", postUrl: postUrl.trim(), actualAt: iso, reason: reason.trim() };
+      body = {
+        action: "record_receipt",
+        postUrl: postUrl.trim(),
+        ...(postId.trim() ? { postId: postId.trim() } : {}),
+        actualAt: iso,
+        reason: reason.trim(),
+      };
     } else {
       if (!reason.trim()) {
         setError(outcome === "not_published" ? "请说明核对的经过或原因" : "请说明目前的情况");
@@ -255,13 +291,20 @@ export function ReconcileDialog({ task, onDone }: DialogProps) {
       {outcome === "published" ? (
         <ReceiptFields
           handle={task.account.handle}
+          isStory={isStory}
           actualAt={actualAt}
           onActualAtChange={setActualAt}
           postUrl={postUrl}
           onPostUrlChange={setPostUrl}
+          postId={postId}
+          onPostIdChange={setPostId}
           checked={checked}
           onCheckedChange={setChecked}
-          confirmLabel={CONFIRM_LABELS.published}
+          confirmLabel={
+            isStory
+              ? "我在 Instagram 已核对 Story 贴纸 / 归档记录、账号与实际发布时间"
+              : CONFIRM_LABELS.published
+          }
           urlRef={urlRef}
         />
       ) : (
@@ -311,11 +354,13 @@ export function ReconcileDialog({ task, onDone }: DialogProps) {
 /** 更正发布回执：实际已发只改链接或时间，任务仍是成功；误记成功则撤销并转回待对账。 */
 export function CorrectReceiptDialog({ task, onDone }: DialogProps) {
   const receipt = task.receipt;
+  const isStory = task.placement === "story" || task.storySemiAuto;
   const [kind, setKind] = useState<ReceiptCorrection>("link_or_time");
   const [actualAt, setActualAt] = useState(() =>
     receipt ? toDateTimeLocal(new Date(receipt.actualAt), SHANGHAI) : "",
   );
   const [postUrl, setPostUrl] = useState(receipt?.postUrl ?? "");
+  const [postId, setPostId] = useState(receipt?.postId ?? "");
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
   const [rejected, setRejected] = useState(false);
@@ -339,8 +384,12 @@ export function CorrectReceiptDialog({ task, onDone }: DialogProps) {
         setError("请先在平台上核对，再勾选确认");
         return;
       }
-      if (!postUrl.trim()) {
+      if (!postUrl.trim() && !isStory) {
         setError("请填写原帖 URL");
+        return;
+      }
+      if (!postUrl.trim() && isStory && !postId.trim()) {
+        setError("Story 无公开链接时请填写唯一 Story ID / 归档证据键");
         return;
       }
       const iso = actualAt ? shanghaiToIso(actualAt) : null;
@@ -348,7 +397,13 @@ export function CorrectReceiptDialog({ task, onDone }: DialogProps) {
         setError("请选择实际发布时间");
         return;
       }
-      body = { kind, postUrl: postUrl.trim(), actualAt: iso, reason: reason.trim() };
+      body = {
+        kind,
+        postUrl: postUrl.trim(),
+        ...(postId.trim() ? { postId: postId.trim() } : {}),
+        actualAt: iso,
+        reason: reason.trim(),
+      };
     } else {
       body = { kind, reason: reason.trim() };
     }
@@ -407,13 +462,20 @@ export function CorrectReceiptDialog({ task, onDone }: DialogProps) {
       {kind === "link_or_time" ? (
         <ReceiptFields
           handle={task.account.handle}
+          isStory={isStory}
           actualAt={actualAt}
           onActualAtChange={setActualAt}
           postUrl={postUrl}
           onPostUrlChange={setPostUrl}
+          postId={postId}
+          onPostIdChange={setPostId}
           checked={checked}
           onCheckedChange={setChecked}
-          confirmLabel={CONFIRM_LABELS.published}
+          confirmLabel={
+            isStory
+              ? "我在 Instagram 已核对 Story 贴纸 / 归档记录、账号与实际发布时间"
+              : CONFIRM_LABELS.published
+          }
           urlRef={urlRef}
         />
       ) : (

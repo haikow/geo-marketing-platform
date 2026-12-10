@@ -6,7 +6,7 @@
 // 上传前的检查见 asset-upload-flow.ts，服务端还会再核对一次。
 
 import type { AssetView } from "@geo-platform/core";
-import { ASSET_PURPOSE, assetMimeTypes, LIMITS } from "@geo-platform/shared";
+import { ASSET_PURPOSE, assetMimeTypes, isVideoMimeType, LIMITS } from "@geo-platform/shared";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AppDialog } from "@/components/app/app-dialog";
 import { findUploadProblem, type UploadStage, uploadTitle } from "@/components/app/asset-upload-flow";
@@ -124,7 +124,7 @@ export function AssetPickerDialog({
     setDraft((current) => {
       if (current.includes(id)) return current.filter((value) => value !== id);
       if (current.length >= LIMITS.assetsPerVersion) {
-        setError(`一篇稿件最多 ${LIMITS.assetsPerVersion} 张图片`);
+        setError(`一篇稿件最多选择 ${LIMITS.assetsPerVersion} 个图片或视频素材`);
         return current;
       }
       setError(null);
@@ -212,15 +212,17 @@ export function AssetPickerDialog({
         // 上传进行中不能关：关掉就看不到结果了。
         if (!uploading) onOpenChange(next);
       }}
-      title={inUpload ? uploadTitle(stage) : "选择或上传授权图片"}
-      description={inUpload ? "替换或新增当前稿件配图。已填写的正文及发布设置保留。" : undefined}
+      title={inUpload ? uploadTitle(stage) : "选择或上传授权图片 / 视频"}
+      description={
+        inUpload ? "替换或新增当前稿件的图片或已有成片视频。已填写的正文及发布设置保留。" : undefined
+      }
       titleClassName={inUpload ? TITLE_CLASS_NAME : undefined}
       hideClose={inUpload}
       size="lg"
       footerLeft={
         inUpload ? (
           <Button variant="outline" onClick={backToLibrary} disabled={uploading}>
-            返回选图
+            返回素材库
           </Button>
         ) : (
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -251,34 +253,35 @@ export function AssetPickerDialog({
               onOpenChange(false);
             }}
           >
-            选用图片
+            选用素材
           </Button>
         )
       }
     >
       {!inUpload ? (
         <div className="flex flex-col gap-1">
-          <Label htmlFor="asset-source">图片来源</Label>
+          <Label htmlFor="asset-source">素材来源</Label>
           <Select
             id="asset-source"
             value={source}
             onChange={(event) => setSource(event.target.value as "library" | "upload")}
-            aria-label="图片来源"
+            aria-label="素材来源"
           >
-            <option value="library">选用素材库图片</option>
-            <option value="upload">上传已获授权的图片</option>
+            <option value="library">选用素材库图片 / 视频</option>
+            <option value="upload">上传已获授权的图片 / 已有视频（MP4 / WebM / MOV）</option>
           </Select>
         </div>
       ) : null}
 
       {!inUpload ? (
         assets.length === 0 ? (
-          <p className="py-6 text-center text-muted-foreground">素材库暂时没有可选的图片。</p>
+          <p className="py-6 text-center text-muted-foreground">素材库暂时没有可选的图片或视频。</p>
         ) : (
           <ul className="grid grid-cols-3 gap-3 sm:grid-cols-4">
             {assets.map((asset) => {
               const checked = draft.includes(asset.id);
               const expired = isExpired(asset, now);
+              const isVideo = asset.kind === "video" || isVideoMimeType(asset.mimeType);
               return (
                 <li key={asset.id}>
                   <button
@@ -291,9 +294,24 @@ export function AssetPickerDialog({
                       checked ? "border-primary" : "border-border hover:border-[#9DBCE3]"
                     }`}
                   >
-                    <span className="block aspect-square bg-[#E9F2FF]">
-                      {/* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */}
-                      <img src={asset.url} alt="" className="size-full object-cover" />
+                    <span className="relative block aspect-square bg-[#E9F2FF]">
+                      {isVideo ? (
+                        <>
+                          <video
+                            src={asset.url}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="size-full bg-black object-cover"
+                          />
+                          <span className="absolute top-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            视频
+                          </span>
+                        </>
+                      ) : (
+                        /* biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定 */
+                        <img src={asset.url} alt="" className="size-full object-cover" />
+                      )}
                     </span>
                     <span className="block px-2 py-1.5 text-xs text-muted-foreground">
                       <span className="block truncate text-foreground">{asset.licenseSource}</span>
@@ -307,7 +325,7 @@ export function AssetPickerDialog({
         )
       ) : (
         <>
-          <Field label="图片文件" htmlFor="asset-file">
+          <Field label="图片或视频文件（图片 ≤ 8MB；MP4/WebM/MOV 视频 ≤ 64MB）" htmlFor="asset-file">
             {/* 原生文件框不好看，用一层浅色框包起来：整个框都能点，键盘聚焦时框加一圈提示。 */}
             <span
               className={`relative block rounded-md border bg-[#F7FAFF] has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50 ${

@@ -126,7 +126,7 @@ export async function applyTaskEvent(
 
 const WAITING: readonly TaskStatus[] = ["pending", "pending_manual"];
 
-/** 稿件修改后旧确认失效：暂停该版本所有尚未开始的任务。 */
+/** 稿件修改后旧确认失效：暂停该版本所有尚未开始的任务，并将原审批标记为需重新审批。 */
 export async function pauseUnpublishedTasksForVersion(
   tx: Tx,
   versionId: string,
@@ -138,6 +138,15 @@ export async function pauseUnpublishedTasksForVersion(
     .from(publishTaskTable)
     .where(and(eq(publishTaskTable.versionId, versionId), inArray(publishTaskTable.status, [...WAITING])));
   await pauseTasks(tx, tasks, actor, reason);
+  await tx
+    .update(publishTaskTable)
+    .set({ approvalStatus: "invalidated" })
+    .where(
+      and(
+        eq(publishTaskTable.versionId, versionId),
+        inArray(publishTaskTable.status, ["paused", ...WAITING]),
+      ),
+    );
   return tasks.length;
 }
 

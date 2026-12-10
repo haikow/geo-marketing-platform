@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 // 与服务端统一的失败提示相同；只有服务端没有返回提示时才用到。
 const LOGIN_FAILED_MESSAGE = "账号或密码不正确，或账号不可用。";
 
-export function LoginForm({ next }: { next: string }) {
+export function LoginForm({ next }: { next?: string | null }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -29,15 +29,16 @@ export function LoginForm({ next }: { next: string }) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      // 登录接口返回 { ok, message }；被同源校验等入口层拦下时返回 { error: { message } }。
+      // 登录接口返回 { ok, message, defaultPath }；被同源校验等入口层拦下时返回 { error: { message } }。
       const payload = (await response.json().catch(() => null)) as {
         ok?: boolean;
         message?: string;
+        defaultPath?: string;
         error?: { message?: string };
       } | null;
       if (response.ok && payload?.ok) {
         // 整页跳转，让服务端组件拿到新的会话。
-        window.location.assign(next);
+        window.location.assign(next || payload.defaultPath || "/");
         return;
       }
       setMessage(payload?.message || payload?.error?.message || LOGIN_FAILED_MESSAGE);

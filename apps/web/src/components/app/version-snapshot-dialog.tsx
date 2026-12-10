@@ -3,7 +3,7 @@
 // 稿件快照（交互原型 03.03 历史回查）：回查某个版本当时的图文和确认记录，只读。
 
 import type { VersionSnapshot } from "@geo-platform/core";
-import { VERSION_STATUS_LABELS } from "@geo-platform/shared";
+import { isVideoMimeType, VERSION_STATUS_LABELS } from "@geo-platform/shared";
 import { useEffect, useState } from "react";
 import { AppDialog } from "@/components/app/app-dialog";
 import { Button } from "@/components/ui/button";
@@ -69,15 +69,26 @@ export function VersionSnapshotDialog({
           ) : null}
           {snapshot.assets.length > 0 ? (
             <div className="flex flex-wrap gap-2">
-              {snapshot.assets.map((asset) => (
-                // biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定
-                <img
-                  key={asset.id}
-                  src={asset.url}
-                  alt=""
-                  className="size-20 rounded-md border object-cover"
-                />
-              ))}
+              {snapshot.assets.map((asset) =>
+                asset.kind === "video" || isVideoMimeType(asset.mimeType) ? (
+                  // biome-ignore lint/a11y/useMediaCaption: 授权成片视频预览
+                  <video
+                    key={asset.id}
+                    src={asset.url}
+                    controls
+                    preload="metadata"
+                    className="h-24 w-36 rounded-md border bg-black object-cover"
+                  />
+                ) : (
+                  // biome-ignore lint/performance/noImgElement: 素材图来自本站，尺寸不固定
+                  <img
+                    key={asset.id}
+                    src={asset.url}
+                    alt=""
+                    className="size-20 rounded-md border object-cover"
+                  />
+                ),
+              )}
             </div>
           ) : null}
           <p className="text-sm text-muted-foreground">

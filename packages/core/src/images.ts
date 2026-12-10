@@ -7,6 +7,8 @@ export interface ImageSize {
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const WEBM_EBML_SIGNATURE = [0x1a, 0x45, 0xdf, 0xa3];
+const QUICKTIME_BOX_TYPES = new Set(["ftyp", "moov", "mdat", "wide", "free", "skip", "pnot"]);
 
 function ascii(data: Uint8Array, start: number, end: number): string {
   return String.fromCharCode(...data.subarray(start, end));
@@ -23,6 +25,22 @@ export function matchesImageMime(data: Uint8Array, mimeType: string): boolean {
   }
   if (mimeType === "image/webp") {
     return ascii(data, 0, 4) === "RIFF" && ascii(data, 8, 12) === "WEBP";
+  }
+  return false;
+}
+
+/** 已有视频文件头签名校验（MP4 / WebM / QuickTime MOV）。 */
+export function matchesVideoMime(data: Uint8Array, mimeType: string): boolean {
+  if (data.length < 12) return false;
+  if (mimeType === "video/webm") {
+    return WEBM_EBML_SIGNATURE.every((byte, index) => data[index] === byte);
+  }
+  if (mimeType === "video/mp4") {
+    const box = ascii(data, 4, 8);
+    return box === "ftyp" || box === "styp" || box === "moov";
+  }
+  if (mimeType === "video/quicktime") {
+    return QUICKTIME_BOX_TYPES.has(ascii(data, 4, 8));
   }
   return false;
 }

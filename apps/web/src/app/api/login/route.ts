@@ -12,12 +12,16 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, message: LOGIN_FAILED_MESSAGE }, { status: 401 });
   }
 
-  const result = await getCore().identity.signIn({ username, password }, request.headers);
+  const core = getCore();
+  const result = await core.identity.signIn({ username, password }, request.headers);
   if (!result.ok) {
     return Response.json({ ok: false, message: result.message }, { status: result.status });
   }
 
-  const response = Response.json({ ok: true, user: { id: result.userId } });
+  const employee = await core.identity.getEmployee(result.userId).catch(() => null);
+  const defaultPath = employee?.postingEligible ? "/overview" : "/";
+
+  const response = Response.json({ ok: true, user: { id: result.userId }, defaultPath });
   for (const cookie of result.setCookie) response.headers.append("set-cookie", cookie);
   return response;
 }
