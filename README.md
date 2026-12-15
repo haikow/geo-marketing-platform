@@ -21,15 +21,15 @@ AI 可以替员工做大部分操作，但有一条不让步：**发布必须由
 
 ## 技术栈
 
-| 层           | 选型                                                                              |
-| ------------ | --------------------------------------------------------------------------------- |
-| 语言与运行时 | TypeScript 7、Node.js 26、pnpm 12、Turborepo                                      |
-| 网页         | Next.js 16（App Router）、React 19、Tailwind CSS 4、shadcn（Base UI）             |
-| 服务端       | Next.js Route Handlers、Better Auth（账号与会话）、MCP TypeScript SDK             |
-| 数据         | PostgreSQL 19、Drizzle ORM（迁移文件入库）                                        |
-| 队列         | pg-boss：数据存在 Postgres 里，由独立的 worker 进程消费                           |
-| 模型         | Vercel AI SDK，连接任何 OpenAI 兼容接口（本地 Ollama 或中转服务），可在网页上配置 |
-| 质量检查     | Biome（格式与静态检查）、Vitest（对着真实的 PostgreSQL 跑）                       |
+| 层           | 选型                                                                                                                                                |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 语言与运行时 | TypeScript 7、Node.js 26、pnpm 12、Turborepo                                                                                                        |
+| 网页         | Next.js 16（App Router）、React 19、Tailwind CSS 4、shadcn（Base UI）                                                                               |
+| 服务端       | Next.js Route Handlers、Better Auth（账号与会话）、MCP TypeScript SDK                                                                               |
+| 数据         | PostgreSQL 19、Drizzle ORM（迁移文件入库）                                                                                                          |
+| 队列         | pg-boss：数据存在 Postgres 里，由独立的 worker 进程消费                                                                                             |
+| 模型         | 默认内置直连 Antigravity Hydrogen（`hydrogen://local` 多模态视频/图片与文案引擎），也可在网页随时切换任意 OpenAI 兼容接口（本地 Ollama 或中转服务） |
+| 质量检查     | Biome（格式与静态检查）、Vitest（对着真实的 PostgreSQL 跑）                                                                                         |
 
 ## 目录结构
 
@@ -48,19 +48,18 @@ packages/
 
 ## 快速开始
 
-需要 Node.js 26、pnpm 12 和 Docker（用来跑数据库）；没装 pnpm 的话先 `npm install -g pnpm@12`。AI 功能另外需要一个 OpenAI 兼容的模型接口，默认用本机 Ollama。
+需要 Node.js 26、pnpm 12、Docker（用来跑数据库）和 FFmpeg（用于视频关键帧提取与 9:16 授权图短视频合成）；没装 pnpm 的话先 `npm install -g pnpm@12`。AI 拆解、诊断与文案/分镜生成默认直连本机 Antigravity Hydrogen（`agy`，默认模型 `gemini-4-hydrogen-medium`），无需额外启动代理或拉取本地大模型。
 
 ```bash
 docker compose up -d postgres
-cp .env.example .env            # 本地用默认值即可运行；BETTER_AUTH_SECRET 记得换成自己的
+cp .env.example .env            # 本地用默认值即可运行（默认直连 hydrogen://local）；BETTER_AUTH_SECRET 记得换成自己的
 pnpm install
 pnpm db:migrate
 pnpm db:seed
-ollama pull qwen3.8:27b-mlx     # 可选：没有模型时人工流程照常可用，AI 生成会记为失败
 pnpm dev
 ```
 
-默认模型 `qwen3.8:27b-mlx` 约 18 GB，对内存要求高，跑得也慢（实测数据见“模型接入”）。机器吃紧的话换成小一些的模型：例如先 `ollama pull qwen3.5:9b`，再用 `admin` 登录，在“AI 接入”页把模型改掉。
+如果本机未安装 Antigravity CLI 或想改用自定义模型，可用 `admin` 登录在“AI 接入”页（`/settings`）切换为任意 OpenAI 兼容接口（如中转服务或本地 Ollama `qwen3.5:9b`）。
 
 打开 http://localhost:3000 ，用种子里的演示账号登录（密码都是 `geo-dev-pass`，仅限本地）：
 
@@ -74,7 +73,11 @@ pnpm dev
 
 三个账号都能使用爆款库和达人库（写拆解、认领达人、登记建联）；保存采集目录、导入和归档只有 `admin` 可以，见“爆款库与达人库”。
 
-AI 生成在首页的“AI 创建”弹窗里完成：可以让 AI 推荐选题、确认后再成稿，也可以写一句创作想法直接成稿。成稿都是“待确认”的 AI 稿，进入编辑页后还能点“修改想法”，预览新草稿后再决定是否采用。
+AI 生成围绕 **Hydrogen 多模态与短视频工作流** 贯通全链路：
+
+- **首页“AI 创建”**：可选**图文帖**或 **9:16 竖屏短视频（英文文案 + 分镜花字脚本）**；短视频模式勾选 1–6 张授权产品图后，成稿时可一步自动用 FFmpeg 合成 `1080×1920` 可播放 `.mp4` 短视频入库挂载。
+- **爆款库 Hydrogen 拆解**：一键观看已下载的爆款视频与封面图、拆解 6 维结构并结合当前生效产品事实生成“我方改编建议”与 3 个原创切入角度，点任意角度即可带入“AI 创建”出稿。
+- **编辑器 Hydrogen 副驾**：支持**看片/看图写稿**（上传成片视频或选好产品图后直接让 Hydrogen 看画面写英文文案与分镜）、**稿件诊断与润色建议**（核对产品事实合规性并一键采用为待确认新版本）以及**分镜微调后重新合成 9:16 短视频**。所有 AI 产出与合成视频均进入“待确认”状态，必须由有发帖资格的员工确认后方可发布。
 
 ## 常用命令
 
@@ -92,9 +95,9 @@ AI 生成在首页的“AI 创建”弹窗里完成：可以让 AI 推荐选题�
 | `pnpm admin help`             | 运维命令行                                           |
 | `pnpm viral:import`           | 从采集工具（instaHub）导入爆款库，可重复执行         |
 
-## 模型接入
+## 模型接入（默认内置 Hydrogen 多模态引擎）
 
-AI 选题与成稿走 OpenAI 兼容接口，本地的 Ollama 和各类中转服务都能接。只有管理员能配置。
+系统默认内置直连本机 **Antigravity Hydrogen**（`hydrogen://local`，默认模型 `gemini-4-hydrogen-medium`，支持 `low / medium / high / xhigh` 四档切换），原生支持多模态读取视频与图片文件进行爆款拆解、看片写稿、稿件诊断和结构化选题成稿；同时也支持随时切换为任何标准 OpenAI 兼容接口（本地 Ollama 或中转服务）。只有管理员能配置。
 
 | 想做什么                 | 在哪里                                                            |
 | ------------------------ | ----------------------------------------------------------------- |
@@ -102,29 +105,19 @@ AI 选题与成稿走 OpenAI 兼容接口，本地的 Ollama 和各类中转服�
 | 用环境变量而不是页面     | 改 `.env` 里的 `LLM_*`（说明见 `.env.example`），重启 `pnpm dev`  |
 | 用命令行                 | `pnpm admin llm-get`、`llm-set`、`llm-ping`（见“受控后台”）       |
 
-生效顺序是 **页面保存的值 > 环境变量 > 代码默认值**。worker 每次执行任务时现读配置，保存后对接下来发起的生成立即生效，不用重启。页面上每一项都标着当前来自“页面配置”还是“环境变量默认”。
+生效顺序是 **页面保存的值 > 环境变量 > 代码默认值**。worker 每次执行任务时现读配置，保存后对接下来发起的生成立即生效，不用重启。页面上支持在“内置 Hydrogen 多模态直连（推荐默认）”与“自定义 OpenAI 兼容接口”两种模式间一键切换，每一项都标着当前来自“页面配置”还是“环境变量默认”。
 
-| 字段           | 本地 Ollama                                  | 中转服务                            |
-| -------------- | -------------------------------------------- | ----------------------------------- |
-| 接口地址       | `http://127.0.0.1:11434/v1`                  | 服务提供的地址，一般填到 `/v1` 为止 |
-| API Key        | 随便填一个，例如 `ollama`                    | 服务提供的密钥                      |
-| 模型           | `ollama list` 里的名字，如 `qwen3.8:27b-mlx` | 服务提供的模型名                    |
-| 超时时间（秒） | 一次调用最多等多久，10 秒到 30 分钟          | 同左                                |
-| 推理强度       | 思考型模型选“关闭”，否则时间都花在思考上     | 不支持推理参数的模型选“不指定”      |
+| 字段           | 内置 Hydrogen（默认推荐）                     | 本地 Ollama / 中转服务              |
+| -------------- | --------------------------------------------- | ----------------------------------- |
+| 接口地址       | `hydrogen://local`（自动调用本机 `agy`）      | `http://127.0.0.1:11434/v1` 或中转  |
+| API Key        | 无需填写（复用本机 Antigravity 登录态）       | 服务提供的密钥（Ollama 可填任意值） |
+| 模型           | `gemini-4-hydrogen-medium`（可选 low..xhigh） | 服务提供的模型名                    |
+| 超时时间（秒） | 默认 180 秒（可按需调至 10 秒–30 分钟）       | 一次调用最多等多久，10 秒到 30 分钟 |
+| 推理强度       | 由所选 Hydrogen 档位决定，一般保持“不指定”    | 不支持推理参数的模型选“不指定”      |
 
 - **先“测试连接”再保存。** 它用表单里的值（没保存也行）真的调用一次模型，验证连得上，也验证模型能按系统要求的 JSON 格式返回。它不改动已保存的配置。
 - **密钥加密入库**，页面上只显示末 4 位。输入框留空表示不修改；勾选“清除已保存的密钥”回到环境变量里的密钥。接口、日志、审计里都不会出现密钥。
-- **本地大模型慢是正常的。** 默认的 27B 模型在 24 GB 内存的 MacBook 上实测（2026 年 12 月）：
-
-  | 场景                                 | 耗时       |
-  | ------------------------------------ | ---------- |
-  | “测试连接”，模型已在内存里           | 约 3–23 秒 |
-  | “测试连接”，模型没加载               | 约 145 秒  |
-  | 推荐选题（约 300 个 token），已加载  | 约 40 秒   |
-  | 成稿（约 450 个 token），已加载      | 约 3 分钟  |
-  | 隔了一会儿再用的第一次选题（含加载） | 约 4 分钟  |
-
-  Ollama 默认空闲 5 分钟就卸载模型，隔一会儿再用的第一次请求要先花两分钟左右把它加载回来，这两分钟里机器负载很高。默认超时是 10 分钟，留有余量。赶时间可以关掉其他占内存的程序，或者换成小模型、中转的模型。
+- **如果切换到本地 Ollama 大模型**（如 27B 模型，在 24 GB 内存 MacBook 上冷启动加载约 2 分钟、成稿约 3 分钟），建议将超时调至 600 秒留足余量；日常使用推荐保持默认的 `hydrogen://local`。
 
 管理员也可以用登录会话直接调接口：`GET` / `PUT` `/api/v1/settings/llm` 读取和保存，`POST` `/api/v1/settings/llm/test` 测试连接。
 
@@ -191,12 +184,13 @@ AI 选题与成稿走 OpenAI 兼容接口，本地的 Ollama 和各类中转服�
 
 数据来源是采集工具 instaHub。导入读它 `pc` 目录里的这些文件：
 
-| 位置                    | 读到什么                               |
-| ----------------------- | -------------------------------------- |
-| `out/rank.json`         | 最近一次排榜的结果：名次和互动数       |
-| `out/hot_manifest.json` | 最近一次下载的清单：哪些帖子下载了文件 |
-| `out/posts.jsonl`       | 导出的帖子资料：作者、文案、发布时间   |
-| `media/`                | 下载好的图片和视频                     |
+| 位置                    | 读到什么                                                         |
+| ----------------------- | ---------------------------------------------------------------- |
+| `out/rank.json`         | 最近一次排榜的结果：名次和互动数                                 |
+| `out/hot_manifest.json` | 最近一次下载的清单：哪些帖子下载了文件                           |
+| `out/posts.jsonl`       | 导出的帖子资料：作者、文案、发布时间                             |
+| `out/comments.jsonl`    | 导出的真实评论：自动过滤帖子自身正文回声，识别高赞、强相关与求购 |
+| `media/`                | 下载好的图片和视频                                               |
 
 导入只读取这些文件，图片和视频会复制一份到 `ASSET_DIR` 下（`viral/<帖子编号>/…`），之后采集工具那边删了也不影响。导入不改动采集工具的任何文件。
 
@@ -216,9 +210,10 @@ AI 选题与成稿走 OpenAI 兼容接口，本地的 Ollama 和各类中转服�
 
 ### 在爆款库里能做什么
 
-- **看内容**：点开一条帖子，图片和视频直接播放（视频按字节区间读取，可以拖进度条），旁边是文案、采集时间和互动数。
-- **写拆解**：从开头钩子、内容结构、文案节奏、画面风格、配乐、可用之处六个方面记下自己的理解。拆解各记各的，只有本人看得到。
-- **参考它创作**：把这条帖子的选题角度（和本人写的拆解）带进首页的“AI 创建”。它只是题材，不是素材：不要照搬原文，也不要把这里的图片、视频当成可发布的素材；生成的稿件照常是“待确认”的 AI 稿，要由员工确认后才会发布。
+- **看内容与精选评论洞察**：点开一条帖子，图片和视频直接播放（视频按字节区间读取，可以拖进度条），旁边展示文案、互动数以及自动提炼的**高赞、强相关、求购/问价与作者回复**精选评论（卡片上也直接透出首条精选评论摘要，列表可按“含已采评论”筛选或直接搜评论词），并可一键点击某条评论“回应此评论去创作”。
+- **页面一键真机采评与指令驱动 Hydrogen 看评论**：若帖子暂未采集到评论（或需补采最新评论），运营人员无需去终端敲命令，直接在详情弹窗输入指令并点 **「📱 一键手机采评并让 Hydrogen 分析」**，系统自动调用本机已配置的 `instaHub` 驱动 USB 手机打开该帖评论区下滑采集、回传同步入库，并立即由 Hydrogen 输出针对指令的核心结论、痛点顾虑、购买信号与 3 个可一键带入创作的衍生选题（未接 USB 时也可展开离线二维码扫码查看）。
+- **Hydrogen 多模态拆解与个人笔记**：点“用 Hydrogen 拆解视频与文案”，Hydrogen 会结合已下载的视频画面/封面图、原文案与评论区高赞痛点自动填充开头钩子、内容结构、文案节奏、画面风格、配乐、可用之处，并对照我方生效产品事实给出**改编建议**和 **3 个原创切入角度**；员工也可随时手工补充修改。拆解各记各的，只有本人看得到。
+- **参考它创作**：直接点任一推荐切入角度或“参考它创作”，把选题角度、拆解结构与改编重点带进首页的“AI 创建”（视频帖自动预设为短视频分镜模式）。它只是题材，不是素材：不要照搬原文，也不要把这里的图片、视频当成可发布的素材；生成的稿件照常是“待确认”的 AI 稿，要由员工确认后才会发布。
 - **归档**：与业务无关的帖子，管理员可以归档。归档后只在“已归档”范围里出现，可以恢复。
 
 ### 在达人库里能做什么
@@ -233,7 +228,7 @@ AI 选题与成稿走 OpenAI 兼容接口，本地的 Ollama 和各类中转服�
 
 登录的员工默认就能看爆款库、写拆解、认领达人和登记建联；保存采集目录、导入和归档只有管理员可以。bot 令牌需要 `viral:read` / `viral:write` 范围（见“权限范围”）。
 
-还没有做的：用 AI 自动写拆解、用 AI 起草邀约话术、导入评论、标出“低粉爆款”。
+还没有做的：用 AI 起草达人邀约话术、标出“低粉爆款”。
 
 ## 接入 AI 客户端
 
@@ -267,41 +262,46 @@ curl http://localhost:3000/api/v1/me -H "Authorization: Bearer geobot_…" # 当
 claude mcp add --transport http geo http://localhost:3000/api/mcp --header "Authorization: Bearer geobot_…"
 ```
 
-其他客户端填同样的地址和请求头即可。可用 63 个工具：
+其他客户端填同样的地址和请求头即可。可用 72 个工具：
 
-| 工具                                                                                   | 作用                                                             |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `who_am_i`                                                                             | 当前以谁的身份行动、有哪些权限、今日 AI 请求用量                 |
-| `get_catalog`                                                                          | 当前生效的产品事实、关键词、企业知识与可用发布渠道账号           |
-| `list_contents` / `get_content`                                                        | 稿件列表 / 稿件详情                                              |
-| `save_draft`                                                                           | 新建或保存稿件（经令牌新建的是“待确认”的 AI 稿）                 |
-| `request_topics` / `accept_topic`                                                      | 推荐选题 / 选定选题并成稿                                        |
-| `request_idea_draft`                                                                   | 按一句创作想法直接成稿                                           |
-| `request_idea_candidate` / `adopt_idea_candidate`                                      | 修改想法后只生成供预览的候选 / 采用候选为新版本                  |
-| `get_generation_job` / `retry_generation`                                              | 查询生成进度 / 重试失败的生成                                    |
-| `list_today_generation_jobs`                                                           | 当天还没处理完的生成任务；发起生成之前先查它，免得重复请求       |
-| `list_assets`                                                                          | 可用于稿件的授权图片与已有视频素材                               |
-| `list_evidence` / `get_evidence`                                                       | 监测证据列表 / 详情（搜索证据与联网 AI 回答证据）                |
-| `register_seo_baseline` / `recheck_seo` / `defer_seo_recheck`                          | 登记搜索基线 / 同口径复查 / 数据未更新时标记待复测               |
-| `register_geo_baseline` / `recheck_geo`                                                | 登记联网 AI 回答基线 / 同口径复查                                |
-| `save_evidence_note` / `get_evidence_citation`                                         | 保存优化建议与执行证据 / 取供选题引用的证据摘要                  |
-| `get_promotion_config` / `get_promotion_binding` / `bind_promotion`                    | App 推广接入配置 / 读取稿件推广绑定 / 设置稿件发布目的           |
-| `list_promotion_platforms` / `create_promotion_platform` / `update_promotion_platform` | 查看推广平台字典 / 新增自定义平台 / 修改平台名称或启停（管理员） |
-| `ensure_master_link` / `get_master_link`                                               | 创建或复用唯一智能推广主链接并派生全平台地址 / 读取主链接        |
-| `update_master_link_targets` / `upsert_channel_target` / `verify_master_link`          | 升级主链接双店配置版本 / 配置渠道独立活动目标 / 登记双端试跳核验 |
-| `list_promotion_mappings`                                                              | 查询推广主链接、配置版本、各平台派生短链与发布实例映射表         |
-| `get_promotion_funnel` / `get_campaign_funnel`                                         | 单任务推广漏斗 / 共用主页活动汇总                                |
-| `save_store_report` / `preview_store_reports_csv` / `import_store_reports_csv`         | 单笔登记官方商店数据 / 预览校验官方报表 CSV / 幂等导入官方 CSV   |
-| `save_external_metric`                                                                 | 登记外部只读指标（Meta Ads 分币种花费、社媒原生指标、App 事件）  |
-| `list_promotion_clicks` / `list_campaign_clicks` / `get_promotion_overview`            | 单入口跳转记录 / 活动全部跳转记录 / V4.11.6 多周期四区运营总览   |
-| `confirm_publish` / `confirm_publish_batch`                                            | 单目标确认发布 / 多目标批量确认或提交目标级人工审批              |
-| `list_publish_tasks` / `get_publish_task` / `operate_publish_task`                     | 发布任务列表 / 详情 / 办理（含审批通过、退回、对账、Story 回执） |
-| `reschedule_publish_task` / `correct_publish_receipt`                                  | 改期或切换发布方式 / 更正成功任务的回执                          |
-| `list_viral_posts` / `get_viral_post`                                                  | 爆款帖子列表 / 详情（含下载好的图片和视频地址）                  |
-| `save_viral_breakdown` / `get_viral_idea_seed`                                         | 保存本人拆解 / 取供“按想法成稿”参考的题材摘要                    |
-| `archive_viral_post` / `import_viral_posts`                                            | 归档或恢复帖子 / 从采集工具目录导入爆款库（需要 `admin` 范围）   |
-| `list_creators` / `get_creator` / `add_creator` / `claim_creator`                      | 达人列表 / 详情 / 手工登记 / 认领达人                            |
-| `update_creator` / `log_creator_event`                                                 | 修改达人资料与状态 / 登记邀约、回复、跟进、拒绝或备注            |
+| 工具                                                                                   | 作用                                                                     |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `who_am_i`                                                                             | 当前以谁的身份行动、有哪些权限、今日 AI 请求用量                         |
+| `get_catalog`                                                                          | 当前生效的产品事实、关键词、企业知识与可用发布渠道账号                   |
+| `list_contents` / `get_content`                                                        | 稿件列表 / 稿件详情                                                      |
+| `save_draft`                                                                           | 新建或保存稿件（支持图文与短视频分镜；经令牌新建的是“待确认”的 AI 稿）   |
+| `request_topics` / `accept_topic`                                                      | 推荐选题 / 选定选题并成稿（支持图文或 9:16 短视频分镜及自动合成）        |
+| `request_idea_draft`                                                                   | 按一句创作想法直接成稿（支持图文或 9:16 短视频分镜及自动合成）           |
+| `request_idea_candidate` / `adopt_idea_candidate`                                      | 修改想法后只生成供预览的候选 / 采用候选为新版本                          |
+| `request_content_advice` / `adopt_content_advice`                                      | Hydrogen 诊断本人稿件并给优化建议与润色版本 / 一键采用润色版本为待确认稿 |
+| `request_asset_draft`                                                                  | Hydrogen 观看本人已选授权视频或图片素材，自动撰写英文文案与 9:16 分镜    |
+| `synthesize_content_video`                                                             | 按稿件分镜脚本与已选授权产品图片合成 1080×1920 H.264 短视频入库挂载      |
+| `get_generation_job` / `retry_generation`                                              | 查询生成进度 / 重试失败的生成                                            |
+| `list_today_generation_jobs`                                                           | 当天还没处理完的生成任务；发起生成之前先查它，免得重复请求               |
+| `list_assets`                                                                          | 可用于稿件的授权图片与已有/合成视频素材                                  |
+| `list_evidence` / `get_evidence`                                                       | 监测证据列表 / 详情（搜索证据与联网 AI 回答证据）                        |
+| `register_seo_baseline` / `recheck_seo` / `defer_seo_recheck`                          | 登记搜索基线 / 同口径复查 / 数据未更新时标记待复测                       |
+| `register_geo_baseline` / `recheck_geo`                                                | 登记联网 AI 回答基线 / 同口径复查                                        |
+| `save_evidence_note` / `get_evidence_citation`                                         | 保存优化建议与执行证据 / 取供选题引用的证据摘要                          |
+| `get_promotion_config` / `get_promotion_binding` / `bind_promotion`                    | App 推广接入配置 / 读取稿件推广绑定 / 设置稿件发布目的                   |
+| `list_promotion_platforms` / `create_promotion_platform` / `update_promotion_platform` | 查看推广平台字典 / 新增自定义平台 / 修改平台名称或启停（管理员）         |
+| `ensure_master_link` / `get_master_link`                                               | 创建或复用唯一智能推广主链接并派生全平台地址 / 读取主链接                |
+| `update_master_link_targets` / `upsert_channel_target` / `verify_master_link`          | 升级主链接双店配置版本 / 配置渠道独立活动目标 / 登记双端试跳核验         |
+| `list_promotion_mappings`                                                              | 查询推广主链接、配置版本、各平台派生短链与发布实例映射表                 |
+| `get_promotion_funnel` / `get_campaign_funnel`                                         | 单任务推广漏斗 / 共用主页活动汇总                                        |
+| `save_store_report` / `preview_store_reports_csv` / `import_store_reports_csv`         | 单笔登记官方商店数据 / 预览校验官方报表 CSV / 幂等导入官方 CSV           |
+| `save_external_metric`                                                                 | 登记外部只读指标（Meta Ads 分币种花费、社媒原生指标、App 事件）          |
+| `list_promotion_clicks` / `list_campaign_clicks` / `get_promotion_overview`            | 单入口跳转记录 / 活动全部跳转记录 / V4.11.6 多周期四区运营总览           |
+| `confirm_publish` / `confirm_publish_batch`                                            | 单目标确认发布 / 多目标批量确认或提交目标级人工审批                      |
+| `list_publish_tasks` / `get_publish_task` / `operate_publish_task`                     | 发布任务列表 / 详情 / 办理（含审批通过、退回、对账、Story 回执）         |
+| `reschedule_publish_task` / `correct_publish_receipt` / `publish_task_on_phone`        | 改期或切换发布方式 / 更正回执 / 经 `instaHub` 推手机确认页或真机直发     |
+| `list_viral_posts` / `get_viral_post`                                                  | 爆款帖子列表 / 详情（含精选评论与我的拆解）                              |
+| `collect_viral_post_comments` / `sync_viral_post_comments`                             | 一键驱动 USB 手机自动打开原帖采集评论入库 / 只读同步导出目录里的评论     |
+| `request_viral_breakdown` / `request_viral_comment_insight`                            | Hydrogen 多模态拆解爆款视频与文案 / 按运营指令让 Hydrogen 深度洞察评论区 |
+| `save_viral_breakdown` / `get_viral_idea_seed`                                         | 保存本人拆解 / 取创作参考摘要（支持指定角度、评论洞察选题或单条评论）    |
+| `archive_viral_post` / `import_viral_posts`                                            | 归档或恢复帖子 / 从采集工具目录导入爆款库（需要 `admin` 范围）           |
+| `list_creators` / `get_creator` / `add_creator` / `claim_creator`                      | 达人列表 / 详情 / 手工登记 / 认领达人                                    |
+| `update_creator` / `log_creator_event`                                                 | 修改达人资料与状态 / 登记邀约、回复、跟进、拒绝或备注                    |
 
 推广漏斗、共用主页汇总、商店数据、跳转记录和运营总览都要求令牌带 `publish:confirm` 范围，并且签发令牌的员工本人有发帖资格；访客触发的三个推广动作不需要登录，不做成工具。
 
@@ -399,6 +399,14 @@ PORT=3000 node apps/web/.next/standalone/apps/web/server.js   # 网页
 pnpm --filter @geo-platform/worker start                      # worker，在仓库目录里运行
 ```
 
+如果系统部署在办公室本地 Mac 上（同时插着 USB 采集/发帖手机），需要同时给**办公室局域网同事**和**外地老板**访问，直接运行：
+
+```bash
+pnpm share
+```
+
+它会自动构建/同步 standalone 静态产物、识别本机局域网 IP、通过 `cloudflared` 拉起一条免费的 `https://*.trycloudflare.com` 公网加密隧道，并把局域网地址与公网地址自动写入 `.env` 的 `TRUSTED_ORIGINS` 后启动生产网页与 worker（之后有了托管在 Cloudflare 的正式域名，只需把隧道改成固定子域名即可）。
+
 环境变量见 `.env.example`，部署时至少要改这几项：
 
 - `DATABASE_URL`：正式数据库。
@@ -425,12 +433,12 @@ CI（`.github/workflows/ci.yml`）在 GitHub Actions 里起一个 PostgreSQL 容
 
 ## 已知限制与外部准入边界（PRD 6.1 / 7.2）
 
-- **素材与存储**：P0 已支持授权图片（JPG/PNG/WebP ≤ 8 MB）与已有成片视频（MP4/WebM/MOV ≤ 64 MB）上传、选用与分段流式预览；AI 视频生成/剪辑、自动素材匹配与 AI 生图按 PRD 属于 P1。文件默认存放在本机 `ASSET_DIR`，多实例部署前需将 `AssetStore` 切换为对象存储。
+- **素材与存储**：已支持授权图片（JPG/PNG/WebP ≤ 8 MB）、已有成片视频（MP4/WebM/MOV ≤ 64 MB）及基于品牌授权图 + Hydrogen 分镜脚本本地 FFmpeg 合成的 `1080×1920` H.264 短视频（严格继承源图片最短授权有效期，并预留 `VIDEO_GEN_API_URL` 接入外部视频生成服务）；AI 生图与自动素材匹配按 PRD 属于 P1。文件默认存放在本机 `ASSET_DIR`，多实例部署前需将 `AssetStore` 切换为对象存储。
 - **外部社媒定时自动发帖（`MVP-14` 准入条件）**：多目标排期、版位校验、目标级人工审批、到期前复查与异常对账状态机已就绪；真实 Meta Graph API（Instagram / Facebook Page）与 X API 自动外发须取得生产官方应用凭证，并按 PRD §6.1 先完成阶段一（IG Story 首样本分流与商店归因）和阶段二验收后开放。当前演示账号 `apiStatus = pending`，仅开放人工发帖与 IG Story 贴纸半自动发布，绝不以模拟回执伪装自动发布成功。
 - **外部官方报表自动同步准入**：自研 `/r` 智能推广短链的第一方有效访问、设备 OS 与渠道尾缀实时采集入库；App Store Connect、Google Play Console、Meta Marketing API（只读分币种花费）与 App 内首次保存事件在未配置外部生产拉取凭证时，通过页面“官方报表 CSV 预览与幂等导入”及外部只读指标接口核验入库。公司共享资源与主管营销目标模块按 PRD 维持 P1/P2。
 - **监测证据**：P0 由员工手工登记真实搜索结果与联网 AI 回答基线，不做自动抓取；前后复测闭环按 PRD V4.11.6 移至 P1 运营试点。
 - **爆款库与达人库**：只读取采集工具（instaHub）已导出、下载好的文件并记录员工实际建联，不做全网抓取、不自动获取联系方式、不代发消息。
 - **登录限频与员工管理**：登录限频计数存在进程内存里，多实例部署前需换共享存储；员工账号开通、停用与密码重设继续通过 `pnpm admin` 受控命令行办理。
-- **模型**：本地 27B 大模型较吃内存且耗时较长，日常开发与试用建议在 `/settings` 接入响应更快的 OpenAI 兼容模型服务。
+- **模型**：默认使用本机 Antigravity CLI 的 `hydrogen://local`（`gemini-4-hydrogen-medium`）；无 CLI 的服务器部署环境可在 `/settings` 切换为企业统一的 OpenAI 兼容模型接口。
 
 给 AI 助手的仓库约定见 [AGENTS.md](AGENTS.md)。

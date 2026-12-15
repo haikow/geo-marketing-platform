@@ -1,7 +1,9 @@
 // 爆款库与达人库：采集工具导出的帖子、个人拆解、达人主档与建联记录（PRD GEO-AIG-007 KOL 外联的延伸）。
 // 爆款帖子只作选题与仿写的参考，不是可发布的授权素材，所以和 asset 分开存放，发布前检查也不会碰到它。
 
+import type { ViralCommentInsightOutput } from "@geo-platform/shared";
 import {
+  boolean,
   doublePrecision,
   index,
   integer,
@@ -39,6 +41,10 @@ export const creatorTable = pgTable(
     nextFollowUpDate: text("next_follow_up_date"),
     lastContactAt: timestamp("last_contact_at", { withTimezone: true }),
     note: text("note").notNull().default(""),
+    /** 审核台不通过时的结构化拒因（low_metrics / unstable_traffic / brand_account / style_mismatch / inactive / other） */
+    rejectionReason: text("rejection_reason"),
+    /** 审核台保存的个性化外联破冰草稿（只有负责人和管理员可见可改） */
+    outreachDraft: text("outreach_draft").notNull().default(""),
     /** instahub 由爆款作者沉淀；manual 手工登记 */
     source: text("source").notNull(),
     createdBy: text("created_by").notNull(),
@@ -123,6 +129,41 @@ export const viralMediaTable = pgTable(
   (t) => [uniqueIndex("viral_media_key_uq").on(t.storageKey), index("viral_media_post_idx").on(t.postId)],
 );
 
+/** 采集工具（instaHub out/comments.jsonl）导出的真实评论：过滤掉帖子自身的正文回声，供展示高赞/强相关评论与 Hydrogen 拆解参考。 */
+export const viralCommentTable = pgTable(
+  "viral_comment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => viralPostTable.id, { onDelete: "cascade" }),
+    /** 平台上的评论 ID（无 ID 时为基于媒体+作者+正文的稳定摘要），同一帖子内唯一 */
+    externalId: text("external_id").notNull(),
+    /** 父评论外部 ID：回复串与作者答疑追问通过它关联 */
+    parentExternalId: text("parent_external_id"),
+    authorExternalId: text("author_external_id"),
+    authorUsername: text("author_username").notNull().default(""),
+    /** 是否为原帖作者本人的回复或补充评论 */
+    isAuthorReply: boolean("is_author_reply").notNull().default(false),
+    /** 采集接口带出的评论者属地（如小红书/TikTok 的地区字段），没有则为空 */
+    ipLocation: text("ip_location"),
+    text: text("text").notNull(),
+    /** 点赞数与回复数；接口未返回（-1）时存 null */
+    likeCount: integer("like_count"),
+    replyCount: integer("reply_count"),
+    commentedAt: timestamp("commented_at", { withTimezone: true }),
+    /** 采集时原文是否命中平台搜索关键词高亮（如 #关键词[搜索高亮]#） */
+    highlightMatched: boolean("highlight_matched").notNull().default(false),
+    capturedAtText: text("captured_at_text").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("viral_comment_post_external_uq").on(t.postId, t.externalId),
+    index("viral_comment_post_likes_idx").on(t.postId, t.likeCount),
+  ],
+);
+
 /** 一次导入的处理结果。同一个 requestId 只处理一次，重试时直接返回这一份。 */
 export const viralImportBatchTable = pgTable(
   "viral_import_batch",
@@ -153,6 +194,16 @@ export const viralBreakdownTable = pgTable(
     visual: text("visual").notNull().default(""),
     bgm: text("bgm").notNull().default(""),
     note: text("note").notNull().default(""),
+    /** Hydrogen 或本人整理的我方产品改编建议 */
+    suggestion: text("suggestion").notNull().default(""),
+    /** 可直接带入“AI 创建”的原创切入角度列表 */
+    suggestedAngles: jsonb("suggested_angles").$type<string[]>().notNull().default([]),
+    /** 最近一次调用 Hydrogen 辅助拆解的模型名称；纯手工填写为空 */
+    analyzedByModel: text("analyzed_by_model"),
+    /** 本人针对该帖评论区下达指令后由 Hydrogen 生成的评论洞察报告（按人隔离保存） */
+    commentInsight: jsonb("comment_insight").$type<
+      (ViralCommentInsightOutput & { instruction: string; model: string; analyzedAt: string }) | null
+    >(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },

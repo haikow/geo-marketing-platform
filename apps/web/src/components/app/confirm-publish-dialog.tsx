@@ -31,6 +31,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { api, errorDetails, errorMessage, type Jsonified } from "@/lib/api-client";
 import { taskHref } from "@/lib/links";
+import { generateUuid } from "@/lib/request-key";
 import { formatUtcTime } from "@/lib/schedule-time";
 
 export type ConfirmSchedule =
@@ -90,7 +91,7 @@ export function ConfirmPublishDialog({
   const [tried, setTried] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [createdTasks, setCreatedTasks] = useState<Jsonified<PublishTaskView>[] | null>(null);
-  const requestId = useRef(crypto.randomUUID());
+  const requestId = useRef(generateUuid());
   const version = content.version;
 
   async function submit() {
@@ -145,7 +146,7 @@ export function ConfirmPublishDialog({
   function changeOpen(next: boolean) {
     if (submitting) return;
     if (next) {
-      requestId.current = crypto.randomUUID();
+      requestId.current = generateUuid();
       setChecked(false);
       setRequireApproval(false);
       setTried(false);

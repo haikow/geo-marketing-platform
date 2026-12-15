@@ -1,10 +1,11 @@
 "use client";
 
-// “修改创作想法”的两个弹窗（PRD 3.4.6；交互原型 P0 的 AI 创建）：
-// 修改想法 → 生成一份候选 → 预览新草稿 → 采用（新建一个待确认版本）或保留当前稿。
-// 采用之前稿件本身不变；候选所基于的版本比当前版本旧时 core 会拒绝采用，这里只把原因说清楚。
+// “修改创作想法 / 看素材生成候选”预览与采用弹窗：
+// 修改想法（或由 Hydrogen 识别素材生成候选）→ 预览新草稿与短视频分镜 → 采用（新建待确认版本）或保留当前稿。
 
 import type { ContentDetail, GenerationJobView } from "@geo-platform/core";
+import type { ContentFormat } from "@geo-platform/shared";
+import { cn } from "cn";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -24,7 +25,6 @@ import { useRequestKey } from "@/lib/request-key";
 
 type Stage = "edit" | "generating" | "preview" | "failed";
 
-/** 原型里这两个弹窗的标题是 21 号，右上角没有“关闭”，操作都在正文底部。 */
 const TITLE_CLASS_NAME = "text-[21px] leading-snug font-bold text-[#19283A]";
 const BUTTON_ROW_CLASS_NAME = "flex items-center justify-between gap-3 pt-4";
 
@@ -32,10 +32,11 @@ interface CreativeIdeaDialogsProps {
   detail: ContentDetail;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 最多等多久：和“AI 创建”弹窗用同一个口径 */
   pollLimitMs: number;
-  /** 这篇稿件当天还没处理完的候选：生成要好几分钟，页面刷新后接着显示进度、预览或失败 */
   candidateJob: GenerationJobView | null;
+  /** 从外部（例如“看已选素材生成候选”）刚发起的新候选任务 */
+  externalCandidateJob?: Job | null;
+  onExternalJobConsumed?: () => void;
 }
 
 export function CreativeIdeaDialogs({
@@ -44,33 +45,44 @@ export function CreativeIdeaDialogs({
   onOpenChange,
   pollLimitMs,
   candidateJob,
+  externalCandidateJob = null,
+  onExternalJobConsumed,
 }: CreativeIdeaDialogsProps) {
   const router = useRouter();
   const requestKey = useRequestKey();
   const [stage, setStage] = useState<Stage>("edit");
   const [idea, setIdea] = useState(detail.creativeIdea ?? "");
+  const [contentFormat, setContentFormat] = useState<ContentFormat>(
+    detail.currentVersion?.contentFormat ?? "image_post",
+  );
   const [job, setJob] = useState<Job | null>(() => (candidateJob ? jobFromView(candidateJob) : null));
   const [submitting, setSubmitting] = useState<"request" | "adopt" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!externalCandidateJob) return;
+    setJob(externalCandidateJob);
+    setStage(inProgress(externalCandidateJob) ? "generating" : "preview");
+    onOpenChange(true);
+    onExternalJobConsumed?.();
+  }, [externalCandidateJob, onOpenChange, onExternalJobConsumed]);
 
   const onProgress = useCallback(
     (latest: Job) => {
       setJob(latest);
       if (inProgress(latest)) return;
       if (open) {
-        // 弹窗开着：生成结束就直接换到对应的弹窗——预览新草稿，或者“生成失败”（能用原请求重试）。
         setStage(latest.status === "succeeded" ? "preview" : "failed");
         return;
       }
-      // 弹窗已经关掉：提示一声，由员工决定什么时候来处理。
       if (latest.status === "succeeded") {
-        toast("新草稿已生成", {
-          description: "打开后可以预览，再决定是否采用。",
+        toast("Hydrogen 新候选已生成", {
+          description: "打开后可以预览文案与分镜，再决定是否采用。",
           action: { label: "预览", onClick: () => onOpenChange(true) },
         });
       } else {
-        toast.error("新草稿没有生成成功", {
+        toast.error("新候选没有生成成功", {
           description: "打开后可以用原请求重试。",
           action: { label: "打开", onClick: () => onOpenChange(true) },
         });
@@ -80,13 +92,13 @@ export function CreativeIdeaDialogs({
   );
   const expired = useJobPolling(job, onProgress, pollLimitMs);
 
-  // 打开时按手头的任务决定停在哪一步：生成中、待预览或失败的候选接着上次的显示。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在打开的那一刻看一次任务状态
   useEffect(() => {
     if (!open) return;
     setError(null);
     setRetryError(null);
     setIdea(detail.creativeIdea ?? "");
+    setContentFormat(detail.currentVersion?.contentFormat ?? "image_post");
     setStage(
       inProgress(job)
         ? "generating"
@@ -99,7 +111,6 @@ export function CreativeIdeaDialogs({
   }, [open]);
 
   function close() {
-    // 失败的任务关掉就算看过了；还在生成的留在后台，完成后会提示。
     if (job?.status === "failed") setJob(null);
     setError(null);
     setRetryError(null);
@@ -107,7 +118,6 @@ export function CreativeIdeaDialogs({
   }
 
   function keepCurrent() {
-    // 保留当前稿：这份候选不再提示。之后还想要，可以再点“修改想法”重新生成。
     setJob(null);
     setError(null);
     onOpenChange(false);
@@ -117,10 +127,10 @@ export function CreativeIdeaDialogs({
     if (submitting) return;
     const trimmed = idea.trim();
     if (!trimmed) {
-      setError("请写下创作想法");
+      setError("请写下创作想法或改写方向");
       return;
     }
-    const input = { contentId: detail.id, idea: trimmed };
+    const input = { contentId: detail.id, idea: trimmed, contentFormat };
     setSubmitting("request");
     setError(null);
     try {
@@ -130,10 +140,9 @@ export function CreativeIdeaDialogs({
       });
       setJob(created);
       setStage("generating");
-      // 生成候选占一次当日额度，刷新后页面上的次数才会跟着变。
       router.refresh();
-    } catch (error) {
-      setError(errorMessage(error));
+    } catch (failure) {
+      setError(errorMessage(failure));
     } finally {
       setSubmitting(null);
     }
@@ -153,19 +162,17 @@ export function CreativeIdeaDialogs({
         method: "POST",
         body: JSON.stringify({ contentId: detail.id, baseVersionId: version.id }),
       });
-      // 采用后当前版本变了：关掉弹窗，重新读取服务端数据，表单以新版本重新挂载。
       setJob(null);
       onOpenChange(false);
-      toast.success("已采用新草稿，可以继续编辑");
+      toast.success("已采用 Hydrogen 新草稿，可以继续编辑或合成视频");
       router.refresh();
-    } catch (error) {
-      setError(errorMessage(error));
+    } catch (failure) {
+      setError(errorMessage(failure));
     } finally {
       setSubmitting(null);
     }
   }
 
-  /** 用原请求重试：回到生成中，沿用原来填的想法。 */
   async function retry() {
     if (submitting || !job) return;
     setSubmitting("retry");
@@ -174,8 +181,8 @@ export function CreativeIdeaDialogs({
       const requeued = await api<Job>(`/api/v1/generations/${job.id}/retry`, { method: "POST" });
       setJob(requeued);
       setStage("generating");
-    } catch (error) {
-      setRetryError(errorMessage(error));
+    } catch (failure) {
+      setRetryError(errorMessage(failure));
     } finally {
       setSubmitting(null);
     }
@@ -192,23 +199,52 @@ export function CreativeIdeaDialogs({
           onOpenChange={(next) => {
             if (!next) close();
           }}
-          title="修改创作想法"
+          title={detail.creativeIdea ? "修改创作想法" : "用 Hydrogen 按想法改写 / 生成分镜"}
           hideClose
           titleClassName={TITLE_CLASS_NAME}
-          className="sm:max-w-[640px]"
+          className="sm:max-w-[660px]"
         >
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setContentFormat("image_post")}
+              className={cn(
+                "rounded-md border px-3 py-2 text-left text-xs transition-colors",
+                contentFormat === "image_post"
+                  ? "border-[#165BD5] bg-[#EFF6FF] font-bold text-[#165BD5]"
+                  : "border-border text-foreground",
+              )}
+            >
+              生成图文帖文案
+            </button>
+            <button
+              type="button"
+              onClick={() => setContentFormat("short_video")}
+              className={cn(
+                "rounded-md border px-3 py-2 text-left text-xs transition-colors",
+                contentFormat === "short_video"
+                  ? "border-[#165BD5] bg-[#EFF6FF] font-bold text-[#165BD5]"
+                  : "border-border text-foreground",
+              )}
+            >
+              生成短视频文案 + 9:16 分镜脚本
+            </button>
+          </div>
           <Textarea
             aria-label="创作想法"
             value={idea}
-            rows={3}
-            maxLength={300}
-            className="bg-[#F0F6FD] text-[#19283A] border-[#D5E0EE]"
+            rows={4}
+            maxLength={500}
+            placeholder="例如：改成面向美国旅行人群的 12 秒 Reels 短视频脚本，前 3 秒突出解放双手记录灵感…"
+            className="border-[#D5E0EE] bg-[#F0F6FD] text-[#19283A]"
             onChange={(event) => {
               setIdea(event.target.value);
               setError(null);
             }}
           />
-          <p className="text-[13px] text-[#50677E]">生成候选后，可以预览并选择是否采用。</p>
+          <p className="text-[13px] text-[#50677E]">
+            Hydrogen 生成候选后可先预览文案与分镜，确认采用才会建立新版本。
+          </p>
           {error ? (
             <p role="alert" className="text-[#BF2930]">
               {error}
@@ -228,33 +264,52 @@ export function CreativeIdeaDialogs({
               onClick={requestCandidate}
               disabled={busy}
             >
-              {submitting === "request" ? "正在提交…" : "生成候选"}
+              {submitting === "request" ? "正在提交…" : "用 Hydrogen 生成候选"}
             </Button>
           </div>
         </AppDialog>
       ) : null}
 
       {open && stage === "generating" && job ? (
-        <GeneratingDialog job={job} expired={expired} title="正在生成候选" onClose={close} />
+        <GeneratingDialog job={job} expired={expired} title="Hydrogen 正在生成候选" onClose={close} />
       ) : null}
 
       {open && stage === "preview" && preview ? (
         <AppDialog
           open
           onOpenChange={(next) => {
-            // 没有“关闭”按钮：按 Esc 或点遮罩等同“保留当前稿”。
             if (!next) keepCurrent();
           }}
-          title="预览新草稿"
+          title="预览 Hydrogen 新草稿"
           hideClose
           titleClassName={TITLE_CLASS_NAME}
-          className="sm:max-w-[640px]"
+          className="sm:max-w-[700px]"
         >
-          <p className="text-sm font-bold text-[#165BD5]">新候选</p>
+          <p className="text-sm font-bold text-[#165BD5]">
+            {preview.videoScript ? "新候选（含英文文案 + 9:16 短视频分镜）" : "新候选"}
+          </p>
           <p className="text-[17px] leading-snug font-bold text-[#19283A]">{preview.title}</p>
-          <p className="whitespace-pre-wrap text-sm text-[#19283A]">{preview.body}</p>
+          <p className="text-sm whitespace-pre-wrap text-[#19283A]">{preview.body}</p>
           {preview.hashtags.length > 0 ? (
             <p className="text-sm text-[#516582]">{preview.hashtags.join(" ")}</p>
+          ) : null}
+          {preview.videoScript ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-[#D5E4FA] bg-[#F7FAFF] p-3 text-xs">
+              <p className="font-bold text-[#182D4B]">前 3 秒钩子：{preview.videoScript.hookLine}</p>
+              <ul className="flex flex-col gap-1.5">
+                {preview.videoScript.scenes.map((scene) => (
+                  <li key={scene.index} className="rounded border border-[#E3ECF8] bg-white p-2">
+                    <p className="font-bold text-[#165BD5]">
+                      镜 {scene.index}（{scene.durationSec}s）· 花字：{scene.overlayText}
+                    </p>
+                    <p className="mt-0.5 text-[#516582]">画面：{scene.shotDescription}</p>
+                    {scene.voiceover ? (
+                      <p className="mt-0.5 text-[#19283A]">口播：{scene.voiceover}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {error ? (
             <p role="alert" className="text-[#BF2930]">

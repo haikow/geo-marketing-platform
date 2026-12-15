@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, api, errorDetails, errorMessage, type Jsonified } from "@/lib/api-client";
+import { generateUuid } from "@/lib/request-key";
 import {
   formatUtcTime,
   formatZoneOffset,
@@ -90,7 +91,7 @@ export function RescheduleDialog({ task, account, onDone, onRescheduled }: Resch
   const [timeProblem, setTimeProblem] = useState(false);
   const [pending, setPending] = useState(false);
   // 同一份表单重复提交用同一个请求号：网络超时后再点一次不会建出两个任务。
-  const requestId = useRef(crypto.randomUUID());
+  const requestId = useRef(generateUuid());
   const timeRef = useRef<HTMLInputElement>(null);
 
   const wall = scheduleType === "at" ? splitDateTimeLocal(localTime) : null;

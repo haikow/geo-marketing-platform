@@ -31,15 +31,25 @@ export type {
   CreatorEventView,
   CreatorList,
   CreatorPostView,
+  CreatorSparklinePoint,
+  CreatorTriageResult,
   CreatorView,
 } from "./creators/service.ts";
+export { buildOutreachComposeLinks } from "./creators/service.ts";
 export type {
   GenerationJobView,
   IdeaPreview,
   Queue,
   QuotaView,
+  SynthesizeVideoResult,
   TopicCandidateView,
 } from "./generation/service.ts";
+export {
+  defaultVideoSynthesizer,
+  type SynthesizeSourceImage,
+  type VideoSynthesizeRequest,
+  type VideoSynthesizer,
+} from "./generation/video-synthesizer.ts";
 export type {
   EvidenceCitation,
   EvidenceExecutionView,
@@ -89,24 +99,80 @@ export type {
   PromotionOverviewView,
   StoreReportView,
 } from "./promotion/service.ts";
+export {
+  defaultPhonePublisher,
+  isPhonePublishablePlatform,
+  PHONE_PUBLISHABLE_PLATFORMS,
+  type PhonePublishablePlatform,
+  type PhonePublisher,
+  type PhonePublishMedia,
+  type PhonePublishOutput,
+  type PhonePublishRequest,
+} from "./publishing/phone-publisher.ts";
 export type {
   LockedVersionView,
   OperateTaskResult,
+  PhonePublishTaskResult,
   PublishTaskEventView,
   PublishTaskSummary,
   PublishTaskView,
   ReceiptView,
   TaskPromotionSummary,
 } from "./publishing/service.ts";
+export {
+  buildJianYingDraftBundle,
+  buildRemixShotPlan,
+  buildRhythmFallbackSegments,
+  type DetectedSceneSegment,
+  type DualVideoSynthesizeOutput,
+  type DualVideoSynthesizeRequest,
+  type DualVideoSynthesizer,
+  defaultDualVideoSynthesizer,
+  detectVideoScenes,
+  type JianYingDraftExportBundle,
+  type JianYingDraftShotSpec,
+  type RemixShotInput,
+} from "./shooting/ffmpeg-remix.ts";
+export {
+  type AssetClipView,
+  type RecommendedClipView,
+  rankSimilarClipsForShot,
+  type ShootingOrderDetailView,
+  type ShootingOrderList,
+  type ShootingOrderSummaryView,
+  type ShootingReferenceViralView,
+  type ShootingShotView,
+} from "./shooting/service.ts";
 export { parseInput } from "./validate.ts";
+export {
+  defaultViralPhoneCollector,
+  defaultViralUrlIngestor,
+  detectViralUrlTarget,
+  type ViralPhoneCollectOutput,
+  type ViralPhoneCollector,
+  type ViralPhoneCollectRequest,
+  type ViralUrlIngestOutput,
+  type ViralUrlIngestor,
+  type ViralUrlIngestRequest,
+} from "./viral/phone-collector.ts";
 export type {
   ViralBreakdownView,
+  ViralCommentInsightView,
+  ViralCommentView,
   ViralCounts,
+  ViralFunnelBucket,
+  ViralFunnelReport,
+  ViralIdeaSeedOptions,
+  ViralIdeaSeedView,
   ViralImportResult,
   ViralMediaLookup,
   ViralMediaView,
+  ViralPhoneDirectView,
+  ViralPostCommentSyncResult,
   ViralPostList,
+  ViralPostPhoneCollectResult,
   ViralPostView,
   ViralSourceView,
+  ViralUrlIngestResult,
 } from "./viral/service.ts";
-export { VIRAL_MEDIA_URL_PREFIX, viralMediaUrl } from "./viral/service.ts";
+export { computeLowFollowerAndCta, VIRAL_MEDIA_URL_PREFIX, viralMediaUrl } from "./viral/service.ts";

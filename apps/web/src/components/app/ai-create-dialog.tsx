@@ -5,8 +5,21 @@
 // ② 写下创作想法 → 直接生成草稿。成稿都是“待确认”的 AI 稿，要到编辑页由员工确认后才能发布。
 // 业务规则都在 core，这里只负责收集输入、展示进度和结果。
 
-import type { EffectiveCatalog, EvidenceCitation, GenerationJobView, QuotaView } from "@geo-platform/core";
-import { EVIDENCE_KIND_LABELS, evidenceKinds, LIMITS } from "@geo-platform/shared";
+import type {
+  AssetView,
+  EffectiveCatalog,
+  EvidenceCitation,
+  GenerationJobView,
+  QuotaView,
+} from "@geo-platform/core";
+import {
+  type ContentFormat,
+  EVIDENCE_KIND_LABELS,
+  evidenceKinds,
+  isVideoMimeType,
+  LIMITS,
+} from "@geo-platform/shared";
+import { cn } from "cn";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -41,6 +54,8 @@ import { useRequestKey } from "@/lib/request-key";
 
 /** 没有想法时“填入示例”放进输入框的那句话 */
 const EXAMPLE_IDEA = "写一篇面向美国用户的英文推广帖，介绍会议记录场景，语气简洁。";
+const EXAMPLE_VIDEO_IDEA =
+  "做一个 12 秒面向美国通勤与旅行人群的 Reels 竖屏短视频：前 3 秒抛出解放双手记录灵感的钩子，展示日常佩戴体验并引导点击链接下载 App。";
 /** “可选证据类型”里表示不带的那个值 */
 const NO_EVIDENCE = "none";
 /** 补充关键词的上限和接口保持一致。超了在页面上直接说清楚，不等到服务端报错。 */
@@ -91,26 +106,23 @@ interface AiCreateDialogProps {
   quota: QuotaView | null;
   /** 生效的产品资料：弹窗里显示它的事实版本，关键词一栏先放上它的关键词 */
   catalog: EffectiveCatalog | null;
+  /** 已获授权的素材列表（短视频模式下可选顺带合成 9:16 预览视频） */
+  assets?: AssetView[];
   canRequest: boolean;
-  /** 最多等多久：本地大模型一次调用可能要好几分钟，由模型配置里的超时时间决定 */
+  /** 最多等多久：由模型配置里的超时时间决定 */
   pollLimitMs: number;
-  /** 当天还没处理完的任务：生成要好几分钟，页面刷新后接着显示生成中、待选择或失败 */
+  /** 当天还没处理完的任务：页面刷新后接着显示生成中、待选择或失败 */
   todayJobs: GenerationJobView[];
-  /**
-   * 从监测页“在新选题中引用”带过来的一条证据：进来就直接打开弹窗并填进证据栏。
-   * 带入不等于核对过，“已人工核对”仍要员工自己勾选。
-   */
+  /** 从监测页“在新选题中引用”带过来的一条证据 */
   citation: EvidenceCitation | null;
-  /**
-   * 从爆款库“参考它创作”带过来的一句创作想法：进来就直接打开弹窗并填进创作想法。
-   * 它只是题材，成稿仍是“待确认”的 AI 稿，要由员工确认后才会发布。
-   */
-  seed: { text: string; note: string } | null;
+  /** 从爆款库“参考它创作”或切入角度带过来的创作想法与推荐形态 */
+  seed: { text: string; note: string; recommendedFormat?: ContentFormat } | null;
 }
 
 export function AiCreateDialog({
   quota,
   catalog,
+  assets = [],
   canRequest,
   pollLimitMs,
   todayJobs,
@@ -149,6 +161,12 @@ export function AiCreateDialog({
   const [idea, setIdea] = useState(seed?.text ?? "");
   /** 创作想法是从爆款库带进来时的提醒；员工改写或清空后不再显示 */
   const [seedNote, setSeedNote] = useState(seed?.note ?? null);
+  const [contentFormat, setContentFormat] = useState<ContentFormat>(seed?.recommendedFormat ?? "image_post");
+  const imageAssets = assets.filter((a) => a.kind !== "video" && !isVideoMimeType(a.mimeType));
+  const [autoSynthesizeVideo, setAutoSynthesizeVideo] = useState(false);
+  const [synthImageIds, setSynthImageIds] = useState<string[]>(() =>
+    imageAssets.slice(0, 3).map((a) => a.id),
+  );
   const [evidenceKind, setEvidenceKind] = useState(citation?.scope ?? NO_EVIDENCE);
   const [evidenceUrl, setEvidenceUrl] = useState(citation?.url ?? "");
   const [evidenceSummary, setEvidenceSummary] = useState(citation?.summary ?? "");
@@ -293,6 +311,8 @@ export function AiCreateDialog({
     setKeywords(catalogKeywords.join(", "));
     setIdea("");
     setSeedNote(null);
+    setContentFormat("image_post");
+    setAutoSynthesizeVideo(false);
     setEvidenceKind(NO_EVIDENCE);
     setEvidenceUrl("");
     setEvidenceSummary("");
@@ -374,6 +394,7 @@ export function AiCreateDialog({
         extraKeywords: extra.list,
         evidence: evidenceOf(evidence),
         evidenceVerified: evidenceVerified,
+        contentFormat,
       },
     };
   }
@@ -415,7 +436,15 @@ export function AiCreateDialog({
       setFormError(problem);
       return;
     }
-    const input = { idea: trimmed, ...value };
+    const synthIds =
+      contentFormat === "short_video" && autoSynthesizeVideo && synthImageIds.length > 0
+        ? synthImageIds
+        : undefined;
+    const input = {
+      idea: trimmed,
+      ...value,
+      ...(synthIds ? { synthesizeWithAssetIds: synthIds } : {}),
+    };
     setSubmitting("idea");
     setFormError(null);
     try {
@@ -450,7 +479,16 @@ export function AiCreateDialog({
     setFormError(null);
     try {
       // “拟写选题”没改就不传，成稿按候选本身的选题写。
-      const input = { candidateId: picked.id, ...(topic !== picked.topic ? { topic } : {}) };
+      const synthIds =
+        contentFormat === "short_video" && autoSynthesizeVideo && synthImageIds.length > 0
+          ? synthImageIds
+          : undefined;
+      const input = {
+        candidateId: picked.id,
+        contentFormat,
+        ...(topic !== picked.topic ? { topic } : {}),
+        ...(synthIds ? { synthesizeWithAssetIds: synthIds } : {}),
+      };
       const job = await api<Job>("/api/v1/generations/drafts", {
         method: "POST",
         body: JSON.stringify({ requestId: requestKey(input), ...input }),
@@ -497,7 +535,7 @@ export function AiCreateDialog({
   return (
     <>
       <Button variant="outline" onClick={show}>
-        AI 创建
+        Hydrogen AI 创建
       </Button>
 
       {open && stage === "form" ? (
@@ -506,8 +544,8 @@ export function AiCreateDialog({
           onOpenChange={(next) => {
             if (!next) close();
           }}
-          title="AI 创建"
-          className="sm:max-w-[680px]"
+          title="Hydrogen AI 创建"
+          className="sm:max-w-[700px]"
           footerLeft={
             <Button variant="outline" onClick={close}>
               取消
@@ -516,7 +554,11 @@ export function AiCreateDialog({
           footer={
             <>
               {idea.trim() === "" ? (
-                <Button variant="outline" onClick={() => setIdea(EXAMPLE_IDEA)} disabled={writingBusy}>
+                <Button
+                  variant="outline"
+                  onClick={() => setIdea(contentFormat === "short_video" ? EXAMPLE_VIDEO_IDEA : EXAMPLE_IDEA)}
+                  disabled={writingBusy}
+                >
                   填入示例
                 </Button>
               ) : (
@@ -530,7 +572,13 @@ export function AiCreateDialog({
                         : "disabled:opacity-100"
                     }
                   >
-                    {ideaBusy ? "正在生成草稿…" : "按想法生成草稿"}
+                    {ideaBusy
+                      ? "Hydrogen 正在生成…"
+                      : contentFormat === "short_video"
+                        ? autoSynthesizeVideo
+                          ? "生成文案分镜并合成短视频"
+                          : "按想法生成视频文案与分镜"
+                        : "按想法生成图文草稿"}
                   </Button>
                 </span>
               )}
@@ -540,24 +588,108 @@ export function AiCreateDialog({
                   disabled={topicsBusy || blockedReason !== null || writingBusy}
                   className="disabled:opacity-100"
                 >
-                  {topicsBusy ? "正在生成候选…" : "生成候选"}
+                  {topicsBusy ? "正在生成候选…" : "推荐候选选题"}
                 </Button>
               </span>
             </>
           }
         >
-          <Notice>使用产品事实 {factLabel}。反馈或 GEO 证据可选。</Notice>
+          <Notice>
+            默认由 Hydrogen 结合生效产品事实 {factLabel} 生成英文文案
+            {contentFormat === "short_video" ? "与 9:16 竖屏短视频分镜脚本" : ""}。反馈或 GEO 证据可选。
+          </Notice>
+
+          <div className="flex flex-col gap-1.5">
+            <Label className="text-[#284469]">创作形态</Label>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setContentFormat("image_post")}
+                className={cn(
+                  "flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                  contentFormat === "image_post"
+                    ? "border-[#1677FF] bg-[#EAF3FF]"
+                    : "border-border bg-card hover:border-[#9DBCE3]",
+                )}
+              >
+                <span className="text-sm font-bold text-[#182D4B]">图文帖（Feed / FB / X）</span>
+                <span className="text-xs text-[#516582]">生成英文标题、正文、话题标签与事实核验清单</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setContentFormat("short_video")}
+                className={cn(
+                  "flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                  contentFormat === "short_video"
+                    ? "border-[#1677FF] bg-[#EAF3FF]"
+                    : "border-border bg-card hover:border-[#9DBCE3]",
+                )}
+              >
+                <span className="text-sm font-bold text-[#182D4B]">短视频文案 + 分镜（Reels / Story）</span>
+                <span className="text-xs text-[#516582]">
+                  生成发布文案 + 前 3 秒钩子、逐镜花字/口播脚本，可顺带合成 9:16 MP4
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {contentFormat === "short_video" && imageAssets.length > 0 ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-[#D5E4FA] bg-[#F7FAFF] p-3">
+              <Label className="font-normal text-[#182D4B]">
+                <Checkbox
+                  checked={autoSynthesizeVideo}
+                  onCheckedChange={(checked) => setAutoSynthesizeVideo(checked === true)}
+                />
+                生成分镜后顺带用已授权产品图合成 9:16 预览短视频（MP4，也可到编辑页微调分镜后再合成）
+              </Label>
+              {autoSynthesizeVideo ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {imageAssets.slice(0, 6).map((asset) => {
+                    const selected = synthImageIds.includes(asset.id);
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() =>
+                          setSynthImageIds((curr) =>
+                            curr.includes(asset.id)
+                              ? curr.length > 1
+                                ? curr.filter((id) => id !== asset.id)
+                                : curr
+                              : [...curr, asset.id],
+                          )
+                        }
+                        className={cn(
+                          "relative size-14 overflow-hidden rounded-md border-2 transition-colors",
+                          selected ? "border-[#1677FF]" : "border-transparent opacity-60",
+                        )}
+                        title={asset.licenseSource}
+                      >
+                        {/* biome-ignore lint/performance/noImgElement: 授权素材缩略图 */}
+                        <img src={asset.url} alt="" className="size-full object-cover" />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <Field label="关键词" htmlFor="ai-keywords">
             <Input id="ai-keywords" value={keywords} onChange={(event) => setKeywords(event.target.value)} />
           </Field>
 
-          <Field label="创作想法（可直接生成草稿）" htmlFor="ai-idea">
-            <Input
+          <Field label="创作想法（可直接生成草稿或分镜）" htmlFor="ai-idea">
+            <Textarea
               id="ai-idea"
               value={idea}
-              maxLength={300}
-              placeholder="例如：写一篇面向美国用户的英文推广帖"
+              rows={3}
+              maxLength={500}
+              placeholder={
+                contentFormat === "short_video"
+                  ? "例如：做一个 12 秒面向美国旅行者的竖屏短视频，前 3 秒切入双手解放记录灵感，引导点击短链"
+                  : "例如：写一篇面向美国用户的英文推广帖，介绍会议记录场景"
+              }
               onChange={(event) => setIdea(event.target.value)}
             />
           </Field>

@@ -236,9 +236,9 @@ export async function testLlmSettings(db: Db, actor: Actor, raw: unknown): Promi
     let message: string;
     if (error instanceof LlmError) {
       message = {
-        LLM_TIMEOUT: `模型在 ${seconds} 秒内没有返回。本地大模型第一次加载要一两分钟，可以调大超时时间再试。`,
-        LLM_UNAVAILABLE: `接口没有响应或拒绝了请求：${redact(error.message, apiKey).slice(0, 300)}`,
-        LLM_BAD_OUTPUT: "接口通了，但模型没有按要求的 JSON 格式返回结果，这个模型不能用于当前流程。",
+        LLM_TIMEOUT: `模型在 ${seconds} 秒内没有返回。若使用多模态或较大模型，可适当调大超时时间后再试。`,
+        LLM_UNAVAILABLE: `通道未响应或拒绝了请求：${redact(error.message, apiKey).slice(0, 300)}`,
+        LLM_BAD_OUTPUT: "通道已连通，但模型未按约定的 JSON 结构返回，该模型暂不适用于当前流程。",
       }[error.code];
     } else {
       message = `测试失败：${error instanceof Error ? redact(error.message, apiKey).slice(0, 300) : "未知错误"}`;

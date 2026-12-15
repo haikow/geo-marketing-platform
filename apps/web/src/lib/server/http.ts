@@ -45,15 +45,23 @@ export function sameOriginGuard(request: Request): Response | null {
   return errorResponse("FORBIDDEN", UNTRUSTED_ORIGIN_MESSAGE);
 }
 
-/** URL 上的查询参数都是字符串：去掉空值，把数字字段转成数字，再交给契约校验。 */
+/** URL 上的查询参数都是字符串：去掉空值，把数字与布尔字段转换成对应类型，再交给契约校验。 */
 export function queryInput(
   params: URLSearchParams,
   numericKeys: readonly string[] = [],
-): Record<string, string | number> {
-  const input: Record<string, string | number> = {};
+  booleanKeys: readonly string[] = [],
+): Record<string, string | number | boolean> {
+  const input: Record<string, string | number | boolean> = {};
   for (const [key, value] of params) {
     if (value === "" || value === undefined || value === null) continue;
-    input[key] = numericKeys.includes(key) ? Number(value) : value;
+    if (numericKeys.includes(key)) {
+      input[key] = Number(value);
+    } else if (booleanKeys.includes(key)) {
+      if (value === "true" || value === "1") input[key] = true;
+      else if (value === "false" || value === "0") input[key] = false;
+    } else {
+      input[key] = value;
+    }
   }
   return input;
 }

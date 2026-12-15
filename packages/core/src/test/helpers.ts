@@ -26,7 +26,18 @@ import {
 import { sql } from "drizzle-orm";
 import { type Actor, sessionActor } from "../actor.ts";
 import { refreshContentDisplay } from "../content/display.ts";
-import { type AssetStore, type Core, createCore, type EmployeeView, type Queue } from "../index.ts";
+import {
+  type AssetStore,
+  type Core,
+  createCore,
+  type DualVideoSynthesizer,
+  type EmployeeView,
+  type PhonePublisher,
+  type Queue,
+  type VideoSynthesizer,
+  type ViralPhoneCollector,
+  type ViralUrlIngestor,
+} from "../index.ts";
 import { seedCatalog } from "../scripts/seed-data.ts";
 import { applyTaskEvent } from "../tasks.ts";
 
@@ -70,10 +81,87 @@ export const DRAFT_OUTPUT = {
   toVerify: ["Confirm the compatibility claim before publishing"],
 };
 
+export const VIDEO_DRAFT_OUTPUT = {
+  ...DRAFT_OUTPUT,
+  videoScript: {
+    hookLine: "Hands-free capture in 3 seconds",
+    bgmStyle: "轻快现代电子节拍",
+    ctaLine: "Tap link to get the official app",
+    scenes: [
+      {
+        index: 1,
+        durationSec: 3,
+        shotDescription: "产品近景特写开场",
+        overlayText: "Hands-free capture, anywhere",
+        voiceover: "Meet the lightweight AIGUTTA Pendant.",
+      },
+      {
+        index: 2,
+        durationSec: 4,
+        shotDescription: "旅行与通勤佩戴场景",
+        overlayText: "Works with mainstream smartphones",
+        voiceover: "Built for everyday moments on the move.",
+      },
+    ],
+  },
+};
+
+export const VIRAL_BREAKDOWN_OUTPUT = {
+  hook: "前 3 秒直接抛出双手被占满的旅行痛点画面",
+  structure: "痛点反差 → 随身佩戴解法 → 结尾引导主页链接",
+  rhythm: "每 2.5 秒一次切镜，短句高信息密度",
+  visual: "自然光第一视角 + 居中高对比英文大字",
+  bgm: "中快节奏轻电子鼓点",
+  note: "第一视角场景切入比纯棚拍参数更有代入感",
+  suggestion:
+    "结合我方 AIGUTTA 吊坠轻量日常佩戴与主流手机兼容事实，拍通勤解放双手场景，不编造未核实续航参数。",
+  suggestedAngles: [
+    "美国旅行通勤第一视角：单手拖行李时轻触吊坠记录灵感",
+    "3 种日常穿搭下的无感轻便智能吊坠佩戴方式",
+    "开箱到连手机只需一步：极简随身智能配饰",
+  ],
+};
+
+export const VIRAL_COMMENT_INSIGHT_OUTPUT = {
+  answer:
+    "评论区观众最核心关注的是真实通勤环境下的免手持收音/转写可靠度与日常佩戴隐蔽轻便性，同时有明显的价格与 iOS/Android 手机配套兼容追问。",
+  painPoints: [
+    "用户担心穿戴设备外观突兀或频繁掏手机操作来不及记录突发灵感",
+    "观众更看重实际连接主流手机的顺畅度，而非花哨噱头",
+  ],
+  buyingSignals: ["高频询问售价区间与官方购买渠道链接", "追问 iPhone 与 Android 手机兼容情况"],
+  contentIdeas: [
+    "正面回应评论区兼容顾虑：实拍 AIGUTTA 吊坠轻量日常佩戴并与主流智能手机协同",
+    "通勤双手占满场景：不用掏手机即可随身佩戴的极简智能吊坠穿搭",
+  ],
+};
+
+export const CONTENT_ADVICE_OUTPUT = {
+  overallSummary: "整体事实合规，但首行钩子偏平铺直叙，建议强化通勤/旅行场景代入并补上点击链接引导。",
+  strengths: ["严格基于生效产品事实，没有越界承诺"],
+  improvements: ["首句直接切入 hands-free 使用痛点", "结尾增加引导点击短链或 Story 贴纸的 CTA"],
+  complianceChecks: ["已核对兼容主流手机描述，未发现违规绝对化用语"],
+  rewrittenTitle: "Hands-Free Everyday: Meet AIGUTTA Pendant",
+  rewrittenBody:
+    "Tired of juggling your phone on the move? Meet the lightweight AIGUTTA Pendant—designed for everyday wear and compatible with mainstream smartphones. Tap the link to explore.",
+  suggestedHashtags: ["#AIGUTTA", "#WearablePendant", "#HandsFreeLife"],
+  suggestedVideoScript: VIDEO_DRAFT_OUTPUT.videoScript,
+};
+
 export function scriptedGateway(): FakeLlmGateway {
-  return new FakeLlmGateway((prompt) =>
-    prompt.includes("Write the caption.") ? DRAFT_OUTPUT : TOPIC_OUTPUT,
-  );
+  return new FakeLlmGateway((prompt) => {
+    if (prompt.includes("Analyze the viewer comments for this viral post")) {
+      return VIRAL_COMMENT_INSIGHT_OUTPUT;
+    }
+    if (prompt.includes("Deconstruct this viral post")) return VIRAL_BREAKDOWN_OUTPUT;
+    if (prompt.includes("Diagnose this draft")) return CONTENT_ADVICE_OUTPUT;
+    if (prompt.includes("Write the caption.")) {
+      return prompt.includes("Vertical short video") || prompt.includes("reels") || prompt.includes("story")
+        ? VIDEO_DRAFT_OUTPUT
+        : DRAFT_OUTPUT;
+    }
+    return TOPIC_OUTPUT;
+  });
 }
 
 export interface EnqueuedJob {
@@ -86,6 +174,11 @@ export function createTestCore(
   llm: LlmGateway = scriptedGateway(),
   overrides: {
     assetStore?: AssetStore | null;
+    videoSynthesizer?: VideoSynthesizer | null;
+    dualVideoSynthesizer?: DualVideoSynthesizer | null;
+    viralPhoneCollector?: ViralPhoneCollector | null;
+    viralUrlIngestor?: ViralUrlIngestor | null;
+    phonePublisher?: PhonePublisher | null;
   } = {},
 ): { core: Core; enqueued: EnqueuedJob[] } {
   const enqueued: EnqueuedJob[] = [];

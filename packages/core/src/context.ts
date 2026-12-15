@@ -32,17 +32,21 @@ import {
   type CreatorDetailView,
   type CreatorEventView,
   type CreatorList,
+  type CreatorTriageResult,
   type CreatorView,
   claimCreator,
   getCreator,
   listCreators,
   logCreatorEvent,
+  triageCreator,
   updateCreator,
 } from "./creators/service.ts";
 import {
   acceptTopic,
+  adoptContentAdvice,
   adoptIdeaCandidate,
   candidateJobFor,
+  contentAdviceJobFor,
   GENERATION_JOB_NAME,
   type GenerationDeps,
   getJob,
@@ -50,14 +54,23 @@ import {
   listTodayJobs,
   type Queue,
   type QuotaView,
+  requestAssetDraft,
+  requestContentAdvice,
   requestIdeaCandidate,
   requestIdeaDraft,
   requestTopics,
+  requestViralBreakdown,
+  requestViralCommentInsight,
   resolveDailyLimit,
   retryJob,
   runGenerationJob,
   runStaleQueuedJobs,
+  type SynthesizeVideoResult,
+  synthesizeContentVideo,
+  viralBreakdownJobFor,
+  viralCommentInsightJobFor,
 } from "./generation/service.ts";
+import type { VideoSynthesizer } from "./generation/video-synthesizer.ts";
 import {
   deferSeoRecheck,
   getCitation,
@@ -134,24 +147,75 @@ import {
   setPromotionConfig,
 } from "./promotion/service.ts";
 import { confirmBatchPublish, confirmPublish, rescheduleTask } from "./publishing/confirm.ts";
-import { correctReceipt, getPublishTask, listPublishTasks, operateTask } from "./publishing/service.ts";
+import {
+  defaultPhonePublisher,
+  type PhonePublisher,
+  type PhonePublishOutput,
+  type PhonePublishRequest,
+} from "./publishing/phone-publisher.ts";
+import {
+  correctReceipt,
+  getPublishTask,
+  listPublishTasks,
+  operateTask,
+  type PhonePublishTaskResult,
+  publishTaskOnPhone,
+} from "./publishing/service.ts";
+import {
+  type DualVideoSynthesizer,
+  defaultDualVideoSynthesizer,
+  type JianYingDraftExportBundle,
+} from "./shooting/ffmpeg-remix.ts";
+import {
+  type AssetClipView,
+  autoSliceAssetToClips,
+  createAssetClip,
+  createShootingOrder,
+  exportShootingOrderJianYingDraft,
+  getShootingOrder,
+  listAssetClips,
+  listShootingOrders,
+  type ShootingOrderDetailView,
+  type ShootingOrderList,
+  synthesizeShootingOrder,
+  updateShootingOrder,
+  updateShootingShot,
+} from "./shooting/service.ts";
 import { applyTaskEvent, pauseUnpublishedTasksForOwner } from "./tasks.ts";
 import {
+  defaultViralPhoneCollector,
+  defaultViralUrlIngestor,
+  type ViralPhoneCollectOutput,
+  type ViralPhoneCollector,
+  type ViralPhoneCollectRequest,
+  type ViralUrlIngestor,
+} from "./viral/phone-collector.ts";
+import {
+  collectViralPostCommentsOnPhone,
   findReadableViralMedia,
+  getViralFunnelReport,
   getViralIdeaSeed,
   getViralPost,
   getViralSource,
   importFromInstaHub,
+  ingestViralUrl,
   lastViralImport,
   listViralPosts,
   saveViralBreakdown,
   setViralArchived,
   setViralSource,
+  syncViralPostComments,
+  type ViralFunnelReport,
+  type ViralIdeaSeedOptions,
+  type ViralIdeaSeedView,
   type ViralImportResult,
   type ViralMediaLookup,
+  type ViralPostCommentSyncResult,
   type ViralPostList,
+  type ViralPostPhoneCollectResult,
   type ViralPostView,
   type ViralSourceView,
+  type ViralUrlIngestResult,
 } from "./viral/service.ts";
 
 /**
@@ -171,6 +235,16 @@ export interface CoreDeps {
   now: () => Date;
   /** 上传文件的存放处。应用在启动时接入；没有接入时不能上传。 */
   assetStore: AssetStore | null;
+  /** 短视频合成器；测试里可注入假实现，默认走本机 FFmpeg。 */
+  videoSynthesizer?: VideoSynthesizer | null;
+  /** 单帖真机自动开评采集器；测试里注入假实现，默认走本机 instaHub + USB adb。 */
+  viralPhoneCollector?: ViralPhoneCollector | null;
+  /** 单链即抓入库驱动器；测试里注入假实现，默认走本机 instaHub。 */
+  viralUrlIngestor?: ViralUrlIngestor | null;
+  /** 双版混剪短视频合成器；测试里注入假实现，默认走本机 FFmpeg。 */
+  dualVideoSynthesizer?: DualVideoSynthesizer | null;
+  /** 真机发帖驱动器；测试里注入假实现，默认走本机 instaHub post + USB adb。 */
+  phonePublisher?: PhonePublisher | null;
 }
 
 export interface Core {
@@ -195,6 +269,24 @@ export interface Core {
     requestIdeaCandidate(actor: Actor, raw: unknown): ReturnType<typeof requestIdeaCandidate>;
     /** 采用候选：新建待确认版本接替当前版本 */
     adoptIdeaCandidate(actor: Actor, raw: unknown): ReturnType<typeof adoptIdeaCandidate>;
+    /** 用 Hydrogen 多模态拆解爆款视频与文案，自动保存到本人的拆解记录 */
+    requestViralBreakdown(actor: Actor, raw: unknown): ReturnType<typeof requestViralBreakdown>;
+    /** 某条爆款当天未完成的 Hydrogen 拆解任务 */
+    viralBreakdownJobFor(actor: Actor, postId: string): ReturnType<typeof viralBreakdownJobFor>;
+    /** 运营下达指令让 Hydrogen 深度分析单条爆款帖子已回传的评论区洞察 */
+    requestViralCommentInsight(actor: Actor, raw: unknown): ReturnType<typeof requestViralCommentInsight>;
+    /** 某条爆款当天未完成的 Hydrogen 评论洞察任务 */
+    viralCommentInsightJobFor(actor: Actor, postId: string): ReturnType<typeof viralCommentInsightJobFor>;
+    /** 用 Hydrogen 诊断当前稿件（结合已选图片/视频与版位）并给出优化建议 */
+    requestContentAdvice(actor: Actor, raw: unknown): ReturnType<typeof requestContentAdvice>;
+    /** 某篇稿件当天未完成的 Hydrogen 诊断建议任务 */
+    contentAdviceJobFor(actor: Actor, contentId: string): ReturnType<typeof contentAdviceJobFor>;
+    /** 一键采用当前版本上的 Hydrogen 润色文案与分镜，新建待确认版本 */
+    adoptContentAdvice(actor: Actor, raw: unknown): ReturnType<typeof adoptContentAdvice>;
+    /** 用 Hydrogen 直接识别已选授权视频或图片生成候选或新稿 */
+    requestAssetDraft(actor: Actor, raw: unknown): ReturnType<typeof requestAssetDraft>;
+    /** 基于分镜脚本与授权产品图片一键合成 9:16 短视频 MP4 并挂入稿件 */
+    synthesizeVideo(actor: Actor, raw: unknown): Promise<SynthesizeVideoResult>;
     retryJob(actor: Actor, jobId: string): ReturnType<typeof retryJob>;
     getJob(actor: Actor, jobId: string): ReturnType<typeof getJob>;
     /** 后台进程调用 */
@@ -347,6 +439,8 @@ export interface Core {
     reschedule(actor: Actor, taskId: string, raw: unknown): ReturnType<typeof rescheduleTask>;
     /** 更正成功任务的回执：只改链接或时间，或撤销误记的成功 */
     correctReceipt(actor: Actor, taskId: string, raw: unknown): ReturnType<typeof correctReceipt>;
+    /** 通过本机 instaHub 将已获确认的发布任务推到手机确认页（--stay）或真机直发并回填回执（--publish） */
+    publishOnPhone(actor: Actor, taskId: string, raw: unknown): Promise<PhonePublishTaskResult>;
   };
   tasks: {
     applyTaskEvent: typeof applyTaskEvent;
@@ -362,12 +456,24 @@ export interface Core {
     /** 爆款库列表与计数（全公司共享，人人可看） */
     listPosts(actor: Actor, raw: unknown): Promise<ViralPostList>;
     getPost(actor: Actor, postId: string): Promise<ViralPostView>;
+    /** 只读同步单条帖子在已保存导出目录（out/comments.jsonl）里最新回传的评论（带 requestId 幂等） */
+    syncPostComments(actor: Actor, postId: string, raw: unknown): Promise<ViralPostCommentSyncResult>;
+    /** 页面一键驱动本机 USB 手机打开该帖评论区滑动采集、回传并同步入库（带 requestId 幂等） */
+    collectPostCommentsOnPhone(
+      actor: Actor,
+      postId: string,
+      raw: unknown,
+    ): Promise<ViralPostPhoneCollectResult>;
     /** 保存我对这条帖子的拆解；每人一份，互相看不到 */
     saveBreakdown(actor: Actor, postId: string, raw: unknown): Promise<ViralPostView>;
     /** 归档 / 恢复（受控操作） */
     setArchived(actor: Actor, postId: string, raw: unknown): Promise<ViralPostView>;
-    /** “参考它创作”：带进创作入口的一句话；成稿仍是待确认的 AI 稿 */
-    getIdeaSeed(actor: Actor, postId: string): Promise<{ postId: string; text: string }>;
+    /** “参考它创作”：带进创作入口的一句话及推荐形态；成稿仍是待确认的 AI 稿 */
+    getIdeaSeed(actor: Actor, postId: string, options?: ViralIdeaSeedOptions): Promise<ViralIdeaSeedView>;
+    /** 粘贴单帖链接秒抓无水印原片/封面与评论入库，并自动沉淀作者进达人候选池（带 requestId 幂等） */
+    ingestUrl(actor: Actor, raw: unknown): Promise<ViralUrlIngestResult>;
+    /** 渠道与采集词入池转化漏斗报告（含零产出低效词预警） */
+    getFunnelReport(actor: Actor): Promise<ViralFunnelReport>;
     /** 读取爆款帖子的媒体文件前核对权限，返回存储里的键和格式。无权时抛错，查不到返回 null。 */
     findReadableMedia(actor: Actor, storageKey: string): Promise<ViralMediaLookup | null>;
   };
@@ -383,6 +489,20 @@ export interface Core {
     claim(actor: Actor, creatorId: string): Promise<CreatorView>;
     /** 登记一条建联记录（幂等）：邀约、回复、跟进、拒绝或备注 */
     logEvent(actor: Actor, creatorId: string, raw: unknown): Promise<CreatorEventView>;
+    /** 达人审核台一秒分流（A 通过并保存破冰草稿 / D 不通过并记录拒因 / S 待定，带 requestId 幂等） */
+    triage(actor: Actor, creatorId: string, raw: unknown): Promise<CreatorTriageResult>;
+  };
+  shooting: {
+    listClips(actor: Actor, raw?: unknown): Promise<AssetClipView[]>;
+    createClip(actor: Actor, raw: unknown): Promise<AssetClipView>;
+    autoSliceClips(actor: Actor, raw: unknown): Promise<AssetClipView[]>;
+    createOrder(actor: Actor, raw: unknown): Promise<ShootingOrderDetailView>;
+    listOrders(actor: Actor, raw?: unknown): Promise<ShootingOrderList>;
+    getOrder(actor: Actor, orderId: string): Promise<ShootingOrderDetailView>;
+    updateOrder(actor: Actor, orderId: string, raw: unknown): Promise<ShootingOrderDetailView>;
+    updateShot(actor: Actor, orderId: string, shotId: string, raw: unknown): Promise<ShootingOrderDetailView>;
+    synthesizeOrder(actor: Actor, orderId: string, raw: unknown): Promise<ShootingOrderDetailView>;
+    exportJianYingDraft(actor: Actor, orderId: string): Promise<JianYingDraftExportBundle>;
   };
 }
 
@@ -393,9 +513,14 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
     queue: overrides.queue ?? globalThis.__geoPlatformQueue ?? null,
     now: overrides.now ?? (() => new Date()),
     assetStore: overrides.assetStore ?? globalThis.__geoPlatformAssetStore ?? null,
+    videoSynthesizer: overrides.videoSynthesizer ?? null,
   };
   const { db } = deps;
   const auth = () => getAuth();
+  const viralCollector = overrides.viralPhoneCollector ?? defaultViralPhoneCollector;
+  const viralUrlIngestor = overrides.viralUrlIngestor ?? defaultViralUrlIngestor;
+  const dualSynthesizer = overrides.dualVideoSynthesizer ?? defaultDualVideoSynthesizer;
+  const phonePublisher = overrides.phonePublisher ?? defaultPhonePublisher;
 
   // 受控操作一律写成 async 箭头函数：权限校验失败也走 Promise 拒绝，调用方统一 try/catch 即可。
   return {
@@ -414,6 +539,15 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       requestIdeaDraft: (actor, raw) => requestIdeaDraft(deps, actor, raw),
       requestIdeaCandidate: (actor, raw) => requestIdeaCandidate(deps, actor, raw),
       adoptIdeaCandidate: (actor, raw) => adoptIdeaCandidate(deps, actor, raw),
+      requestViralBreakdown: (actor, raw) => requestViralBreakdown(deps, actor, raw),
+      viralBreakdownJobFor: (actor, postId) => viralBreakdownJobFor(deps, actor, postId),
+      requestViralCommentInsight: (actor, raw) => requestViralCommentInsight(deps, actor, raw),
+      viralCommentInsightJobFor: (actor, postId) => viralCommentInsightJobFor(deps, actor, postId),
+      requestContentAdvice: (actor, raw) => requestContentAdvice(deps, actor, raw),
+      contentAdviceJobFor: (actor, contentId) => contentAdviceJobFor(deps, actor, contentId),
+      adoptContentAdvice: (actor, raw) => adoptContentAdvice(deps, actor, raw),
+      requestAssetDraft: (actor, raw) => requestAssetDraft(deps, actor, raw),
+      synthesizeVideo: (actor, raw) => synthesizeContentVideo(deps, actor, raw),
       retryJob: (actor, jobId) => retryJob(deps, actor, jobId),
       getJob: (actor, jobId) => getJob(deps, actor, jobId),
       getQuota: (actor) => getQuota(deps, actor),
@@ -527,6 +661,8 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       operateTask: (actor, taskId, raw) => operateTask(db, actor, taskId, raw),
       reschedule: (actor, taskId, raw) => rescheduleTask(db, actor, taskId, raw),
       correctReceipt: (actor, taskId, raw) => correctReceipt(db, actor, taskId, raw),
+      publishOnPhone: (actor, taskId, raw) =>
+        publishTaskOnPhone(db, deps.assetStore, actor, taskId, raw, phonePublisher),
     },
     tasks: {
       applyTaskEvent,
@@ -538,9 +674,14 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       lastImport: () => lastViralImport(db),
       listPosts: (actor, raw) => listViralPosts(db, actor, raw),
       getPost: (actor, postId) => getViralPost(db, actor, postId),
+      syncPostComments: (actor, postId, raw) => syncViralPostComments(db, actor, postId, raw),
+      collectPostCommentsOnPhone: (actor, postId, raw) =>
+        collectViralPostCommentsOnPhone(db, actor, postId, raw, viralCollector),
       saveBreakdown: (actor, postId, raw) => saveViralBreakdown(db, actor, postId, raw),
       setArchived: (actor, postId, raw) => setViralArchived(db, actor, postId, raw),
-      getIdeaSeed: (actor, postId) => getViralIdeaSeed(db, actor, postId),
+      getIdeaSeed: (actor, postId, options) => getViralIdeaSeed(db, actor, postId, options),
+      ingestUrl: (actor, raw) => ingestViralUrl(db, deps.assetStore, actor, raw, viralUrlIngestor),
+      getFunnelReport: (actor) => getViralFunnelReport(db, actor),
       findReadableMedia: (actor, storageKey) => findReadableViralMedia(db, actor, storageKey),
     },
     creators: {
@@ -550,6 +691,20 @@ function createCore(overrides: Partial<CoreDeps> = {}): Core {
       update: (actor, creatorId, raw) => updateCreator(db, actor, creatorId, raw),
       claim: (actor, creatorId) => claimCreator(db, actor, creatorId),
       logEvent: (actor, creatorId, raw) => logCreatorEvent(db, actor, creatorId, raw),
+      triage: (actor, creatorId, raw) => triageCreator(db, actor, creatorId, raw),
+    },
+    shooting: {
+      listClips: (actor, raw) => listAssetClips(db, actor, raw),
+      createClip: (actor, raw) => createAssetClip(db, actor, raw),
+      autoSliceClips: (actor, raw) => autoSliceAssetToClips(db, deps.assetStore, actor, raw),
+      createOrder: (actor, raw) => createShootingOrder(db, deps.assetStore, actor, raw),
+      listOrders: (actor, raw) => listShootingOrders(db, actor, raw),
+      getOrder: (actor, orderId) => getShootingOrder(db, actor, orderId),
+      updateOrder: (actor, orderId, raw) => updateShootingOrder(db, actor, orderId, raw),
+      updateShot: (actor, orderId, shotId, raw) => updateShootingShot(db, actor, orderId, shotId, raw),
+      synthesizeOrder: (actor, orderId, raw) =>
+        synthesizeShootingOrder(db, deps.assetStore, actor, orderId, raw, dualSynthesizer),
+      exportJianYingDraft: (actor, orderId) => exportShootingOrderJianYingDraft(db, actor, orderId),
     },
   };
 }
@@ -591,4 +746,12 @@ export function attachAssetStore(store: AssetStore): void {
   Object.assign(getCore().deps, { assetStore: store });
 }
 
-export { createCore, GENERATION_JOB_NAME, pauseUnpublishedTasksForOwner };
+export {
+  createCore,
+  GENERATION_JOB_NAME,
+  type PhonePublishOutput,
+  type PhonePublishRequest,
+  pauseUnpublishedTasksForOwner,
+  type ViralPhoneCollectOutput,
+  type ViralPhoneCollectRequest,
+};

@@ -4,6 +4,7 @@
 
 import { type CreatorList, getCore, isDomainError } from "@geo-platform/core";
 import {
+  CREATOR_REJECTION_REASON_LABELS,
   CREATOR_STATUS_LABELS,
   type CreatorStatus,
   creatorEventKinds,
@@ -14,6 +15,7 @@ import { cn } from "cn";
 import Link from "next/link";
 import { CreatorDetailDialog } from "@/components/app/creator-detail-dialog";
 import { CreatorAddButton } from "@/components/app/creator-dialogs";
+import { CreatorReviewBench } from "@/components/app/creator-review-bench";
 import { cellClassName, DataTable } from "@/components/app/data-table";
 import { Notice } from "@/components/app/notice";
 import { PageHeader } from "@/components/app/page-header";
@@ -24,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { creatorHref } from "@/lib/links";
 import { jsonify, requirePageActor } from "@/lib/server/pages";
+import { formatCompact } from "@/lib/viral";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OWNER_SCOPES = ["mine", "unassigned"] as const;
@@ -34,6 +37,7 @@ interface Filters {
   status?: CreatorStatus;
   q?: string;
   owner?: OwnerScope;
+  view?: "list" | "bench";
   cursor?: number;
 }
 
@@ -43,11 +47,13 @@ function oneOf<T extends string>(values: readonly T[], value: string | string[] 
     : undefined;
 }
 
-function listHref(filters: Filters, extra: { cursor?: number } = {}): string {
+function listHref(filters: Filters, extra: { cursor?: number; view?: "list" | "bench" } = {}): string {
   const params = new URLSearchParams();
   if (filters.status) params.set("status", filters.status);
   if (filters.q) params.set("q", filters.q);
   if (filters.owner) params.set("owner", filters.owner);
+  const view = extra.view ?? filters.view;
+  if (view === "bench") params.set("view", "bench");
   const cursor = extra.cursor ?? filters.cursor;
   if (cursor) params.set("cursor", String(cursor));
   const query = params.toString();
@@ -64,6 +70,7 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
     status: oneOf(creatorStatuses, params.status),
     q: typeof params.q === "string" && params.q.trim() ? params.q.trim().slice(0, 100) : undefined,
     owner: oneOf(OWNER_SCOPES, params.owner),
+    view: params.view === "bench" ? "bench" : "list",
     cursor: Number.isInteger(cursorValue) && cursorValue > 0 ? cursorValue : undefined,
   };
 
@@ -98,9 +105,34 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
     <div className="flex flex-col gap-5">
       <PageHeader
         title="达人库"
-        description="爆款作者自动沉淀在这里。认领后登记你的邀约、回复和跟进；系统只做记录，不替你发消息"
+        description="爆款作者自动沉淀在这里。支持极速审核台（近 12 帖中位数波动图 + 12 宫格视觉预审 + A/D/S 快捷键分流）与个性化破冰草稿"
       >
-        <CreatorAddButton />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={filters.view === "bench" ? "outline" : "default"}
+            size="sm"
+            render={<Link href={listHref(filters, { view: "list" })} />}
+            nativeButton={false}
+          >
+            📋 列表视图
+          </Button>
+          <Button
+            variant={filters.view === "bench" ? "default" : "outline"}
+            size="sm"
+            render={
+              <Link
+                href={listHref(
+                  { ...filters, status: filters.status ?? "candidate", cursor: undefined },
+                  { view: "bench" },
+                )}
+              />
+            }
+            nativeButton={false}
+          >
+            ⚡ 达人审核台（A/D/S 秒审）
+          </Button>
+          <CreatorAddButton />
+        </div>
       </PageHeader>
 
       {requested && !detail ? <Notice tone="warning">要打开的那位达人不存在或无权访问。</Notice> : null}
@@ -131,9 +163,14 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
         </Panel>
       ) : null}
 
+      {filters.view === "bench" ? (
+        <CreatorReviewBench creators={jsonify(list.items)} canWrite={actor.scopes.includes("viral:write")} />
+      ) : null}
+
       <Panel>
         <form method="get" className="flex flex-wrap items-end gap-3">
           {filters.status ? <input type="hidden" name="status" value={filters.status} /> : null}
+          {filters.view === "bench" ? <input type="hidden" name="view" value="bench" /> : null}
           <div className="flex flex-col gap-1">
             <label htmlFor="creator-owner" className="text-sm font-medium text-[#284469]">
               负责人
@@ -169,9 +206,9 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
 
         <DataTable
           className="mt-5"
-          head={["达人", "平台", "爆款", "负责人", "建联状态", "下次跟进", "操作"]}
+          head={["达人", "平台", "中位数 / 爆款", "预估契合度", "负责人", "建联状态", "下次跟进", "操作"]}
           // 达人一列吃掉剩余宽度、超出省略；其余列按内容宽度排，按钮不会被挤到折行。
-          columns={["fill", "content", "content", "content", "content", "content", "content"]}
+          columns={["fill", "content", "content", "content", "content", "content", "content", "content"]}
           empty={
             list.items.length === 0 ? "没有匹配的达人。可清除筛选后重试，或点“登记达人”手工登记。" : undefined
           }
@@ -190,11 +227,12 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
                       >
                         {creator.displayName || `@${creator.username}`}
                       </Link>
-                      {creator.displayName ? (
-                        <span className="block truncate text-[11px] text-muted-foreground">
-                          @{creator.username}
-                        </span>
-                      ) : null}
+                      <span className="block truncate text-[11px] text-muted-foreground">
+                        @{creator.username}
+                        {creator.visualSceneTags.length > 0
+                          ? ` · ${creator.visualSceneTags.slice(0, 2).join(" / ")}`
+                          : ""}
+                      </span>
                     </span>
                   </span>
                 </td>
@@ -202,12 +240,28 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
                   {VIRAL_PLATFORM_LABELS[creator.platform]}
                 </td>
                 <td className={cellClassName("whitespace-nowrap tabular-nums")}>
-                  爆款 {creator.hotCount} / 帖子 {creator.postCount}
-                  {creator.bestRank !== null ? (
-                    <span className="block text-[11px] text-muted-foreground">
-                      最好第 {creator.bestRank} 名
-                    </span>
-                  ) : null}
+                  中位{" "}
+                  {creator.medianPlayCount !== null
+                    ? `▶ ${formatCompact(creator.medianPlayCount)}`
+                    : `♥ ${formatCompact(creator.medianLikeCount)}`}
+                  <span className="block text-[11px] text-muted-foreground">
+                    爆款 {creator.hotCount} / 帖 {creator.postCount}
+                    {creator.lowTrafficPostCount > 0 ? ` · 低流 ${creator.lowTrafficPostCount}` : ""}
+                  </span>
+                </td>
+                <td className={cellClassName("whitespace-nowrap tabular-nums")}>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-xs font-semibold",
+                      creator.preScreenScore >= 70
+                        ? "bg-[#E8F7F0] text-[#146B49]"
+                        : creator.preScreenScore >= 48
+                          ? "bg-[#EAF3FF] text-[#165BD5]"
+                          : "bg-[#FFF2F0] text-[#BF2930]",
+                    )}
+                  >
+                    {creator.preScreenScore}%
+                  </span>
                 </td>
                 <td className={cellClassName("whitespace-nowrap")}>
                   {unclaimed ? (
@@ -216,7 +270,14 @@ export default async function CreatorsPage({ searchParams }: PageProps<"/creator
                     (creator.ownerName ?? "—")
                   )}
                 </td>
-                <td className={cellClassName("whitespace-nowrap")}>{creatorPill(creator.status)}</td>
+                <td className={cellClassName("whitespace-nowrap")}>
+                  {creatorPill(creator.status)}
+                  {creator.rejectionReason ? (
+                    <span className="mt-0.5 block text-[11px] text-[#BF2930]">
+                      {CREATOR_REJECTION_REASON_LABELS[creator.rejectionReason]}
+                    </span>
+                  ) : null}
+                </td>
                 <td className={cellClassName("whitespace-nowrap tabular-nums")}>
                   {creator.nextFollowUpDate ?? "—"}
                 </td>

@@ -22,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, errorMessage } from "@/lib/api-client";
+import { copyTextToClipboard } from "@/lib/request-key";
 
 interface TokenRow {
   id: string;
@@ -129,7 +130,7 @@ export function TokenManager({ tokens, grantableScopes, origin }: TokenManagerPr
               <Button
                 size="sm"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(created.token);
+                  await copyTextToClipboard(created.token);
                   toast.success("已复制");
                 }}
               >

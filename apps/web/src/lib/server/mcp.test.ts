@@ -136,21 +136,38 @@ function fakeCore() {
     saveExternalMetric: vi.fn(),
     listTasks: vi.fn(),
     confirmBatch: vi.fn(),
+    publishOnPhone: vi.fn(),
     importFromInstaHub: vi.fn(),
     listPosts: vi.fn(),
     getPost: vi.fn(),
     saveBreakdown: vi.fn(),
     setArchived: vi.fn(),
     getIdeaSeed: vi.fn(),
+    syncPostComments: vi.fn(),
+    collectPostCommentsOnPhone: vi.fn(),
     listCreators: vi.fn(),
     getCreator: vi.fn(),
     addCreator: vi.fn(),
     updateCreator: vi.fn(),
     claimCreator: vi.fn(),
     logCreatorEvent: vi.fn(),
+    requestViralBreakdown: vi.fn(),
+    requestViralCommentInsight: vi.fn(),
+    requestContentAdvice: vi.fn(),
+    adoptContentAdvice: vi.fn(),
+    requestAssetDraft: vi.fn(),
+    synthesizeVideo: vi.fn(),
   };
   const core = {
-    generation: { todayJobs: mocks.todayJobs },
+    generation: {
+      todayJobs: mocks.todayJobs,
+      requestViralBreakdown: mocks.requestViralBreakdown,
+      requestViralCommentInsight: mocks.requestViralCommentInsight,
+      requestContentAdvice: mocks.requestContentAdvice,
+      adoptContentAdvice: mocks.adoptContentAdvice,
+      requestAssetDraft: mocks.requestAssetDraft,
+      synthesizeVideo: mocks.synthesizeVideo,
+    },
     geo: {
       listEvidence: mocks.listEvidence,
       getEvidence: mocks.getEvidence,
@@ -188,6 +205,7 @@ function fakeCore() {
     publishing: {
       listTasks: mocks.listTasks,
       confirmBatch: mocks.confirmBatch,
+      publishOnPhone: mocks.publishOnPhone,
     },
     viral: {
       importFromInstaHub: mocks.importFromInstaHub,
@@ -196,6 +214,8 @@ function fakeCore() {
       saveBreakdown: mocks.saveBreakdown,
       setArchived: mocks.setArchived,
       getIdeaSeed: mocks.getIdeaSeed,
+      syncPostComments: mocks.syncPostComments,
+      collectPostCommentsOnPhone: mocks.collectPostCommentsOnPhone,
     },
     creators: {
       list: mocks.listCreators,
@@ -301,6 +321,10 @@ describe("MCP 工具清单", () => {
         "save_viral_breakdown",
         "archive_viral_post",
         "get_viral_idea_seed",
+        "sync_viral_post_comments",
+        "collect_viral_post_comments",
+        "request_viral_comment_insight",
+        "publish_task_on_phone",
         "import_viral_posts",
         "list_creators",
         "get_creator",
@@ -365,6 +389,10 @@ describe("MCP 工具清单", () => {
       expect(requiredOf("get_promotion_overview")).toEqual(new Set());
       // 导入只收 requestId：读哪个目录由管理员在页面上保存，不让 AI 客户端指定路径
       expect(requiredOf("import_viral_posts")).toEqual(new Set(["requestId"]));
+      expect(requiredOf("sync_viral_post_comments")).toEqual(new Set(["postId", "requestId"]));
+      expect(requiredOf("collect_viral_post_comments")).toEqual(new Set(["postId", "requestId"]));
+      expect(requiredOf("publish_task_on_phone")).toEqual(new Set(["taskId", "requestId"]));
+      expect(requiredOf("request_viral_comment_insight")).toEqual(new Set(["requestId", "postId"]));
       expect(requiredOf("log_creator_event")).toEqual(new Set(["creatorId", "requestId", "kind", "text"]));
       // 修改资料整份契约嵌在 changes 里：字段之间的约束（至少改一项）才能在入口校验到
       expect(requiredOf("update_creator")).toEqual(new Set(["creatorId", "changes"]));
@@ -382,6 +410,130 @@ describe("MCP 工具清单", () => {
       for (const name of ["record_entry_visit", "record_arrival", "record_store_click"]) {
         expect(names).not.toContain(name);
       }
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("Hydrogen 爆款拆解、稿件诊断、采用润色、看素材写稿与短视频合成工具正确透传到 core", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.requestViralBreakdown.mockResolvedValue({ id: "job-vb", status: "queued" });
+    mocks.requestContentAdvice.mockResolvedValue({ id: "job-ca", status: "queued" });
+    mocks.adoptContentAdvice.mockResolvedValue({ id: CONTENT });
+    mocks.requestAssetDraft.mockResolvedValue({ id: "job-ad", status: "queued" });
+    mocks.synthesizeVideo.mockResolvedValue({ content: { id: CONTENT }, videoAsset: { id: BASELINE } });
+
+    const session = await connect(core);
+    try {
+      const vb = await session.call("request_viral_breakdown", {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+      expect(vb.isError).toBeFalsy();
+      expect(mocks.requestViralBreakdown).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+
+      const ca = await session.call("request_content_advice", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+      expect(ca.isError).toBeFalsy();
+      expect(mocks.requestContentAdvice).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+
+      const adopt = await session.call("adopt_content_advice", {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(adopt.isError).toBeFalsy();
+      expect(mocks.adoptContentAdvice).toHaveBeenCalledWith(actor, {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      const ad = await session.call("request_asset_draft", {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+      expect(ad.isError).toBeFalsy();
+      expect(mocks.requestAssetDraft).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+
+      const sv = await session.call("synthesize_content_video", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(sv.isError).toBeFalsy();
+      expect(mocks.synthesizeVideo).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      mocks.syncPostComments.mockResolvedValue({ syncedCount: 6, totalComments: 6, post: { id: POST } });
+      const syncRes = await session.call("sync_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(syncRes.isError).toBeFalsy();
+      expect(mocks.syncPostComments).toHaveBeenCalledWith(actor, POST, { requestId: REQUEST });
+
+      mocks.requestViralCommentInsight.mockResolvedValue({ id: "job-vci", status: "queued" });
+      const vci = await session.call("request_viral_comment_insight", {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+      expect(vci.isError).toBeFalsy();
+      expect(mocks.requestViralCommentInsight).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+
+      mocks.collectPostCommentsOnPhone.mockResolvedValue({
+        syncedCount: 12,
+        totalComments: 12,
+        openedTarget: "https://www.instagram.com/p/DZkhs6eNtup/",
+        commentSheetOpened: true,
+        newDeviceComments: 12,
+        phoneSummary: "ok",
+        post: { id: POST },
+      });
+      const collectRes = await session.call("collect_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(collectRes.isError).toBeFalsy();
+      expect(mocks.collectPostCommentsOnPhone).toHaveBeenCalledWith(actor, POST, {
+        requestId: REQUEST,
+        screens: 3,
+      });
+
+      mocks.publishOnPhone.mockResolvedValue({ id: TASK, status: "reconciling", phoneState: "dry_run" });
+      const pubRes = await session.call("publish_task_on_phone", {
+        taskId: TASK,
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+      expect(pubRes.isError).toBeFalsy();
+      expect(mocks.publishOnPhone).toHaveBeenCalledWith(actor, TASK, {
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
     } finally {
       await session.close();
     }
@@ -491,6 +643,8 @@ describe("MCP 工具把入参交给 core", () => {
           visual: "",
           bgm: "",
           note: "可以借用“下单倒计时”的说法",
+          suggestion: "",
+          suggestedAngles: [],
         },
       ],
     },
@@ -628,6 +782,130 @@ describe("MCP 工具把入参交给 core", () => {
       await session.close();
     }
   });
+
+  it("Hydrogen 爆款拆解、稿件诊断、采用润色、看素材写稿与短视频合成工具正确透传到 core", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.requestViralBreakdown.mockResolvedValue({ id: "job-vb", status: "queued" });
+    mocks.requestContentAdvice.mockResolvedValue({ id: "job-ca", status: "queued" });
+    mocks.adoptContentAdvice.mockResolvedValue({ id: CONTENT });
+    mocks.requestAssetDraft.mockResolvedValue({ id: "job-ad", status: "queued" });
+    mocks.synthesizeVideo.mockResolvedValue({ content: { id: CONTENT }, videoAsset: { id: BASELINE } });
+
+    const session = await connect(core);
+    try {
+      const vb = await session.call("request_viral_breakdown", {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+      expect(vb.isError).toBeFalsy();
+      expect(mocks.requestViralBreakdown).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+
+      const ca = await session.call("request_content_advice", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+      expect(ca.isError).toBeFalsy();
+      expect(mocks.requestContentAdvice).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+
+      const adopt = await session.call("adopt_content_advice", {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(adopt.isError).toBeFalsy();
+      expect(mocks.adoptContentAdvice).toHaveBeenCalledWith(actor, {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      const ad = await session.call("request_asset_draft", {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+      expect(ad.isError).toBeFalsy();
+      expect(mocks.requestAssetDraft).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+
+      const sv = await session.call("synthesize_content_video", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(sv.isError).toBeFalsy();
+      expect(mocks.synthesizeVideo).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      mocks.syncPostComments.mockResolvedValue({ syncedCount: 6, totalComments: 6, post: { id: POST } });
+      const syncRes = await session.call("sync_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(syncRes.isError).toBeFalsy();
+      expect(mocks.syncPostComments).toHaveBeenCalledWith(actor, POST, { requestId: REQUEST });
+
+      mocks.requestViralCommentInsight.mockResolvedValue({ id: "job-vci", status: "queued" });
+      const vci = await session.call("request_viral_comment_insight", {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+      expect(vci.isError).toBeFalsy();
+      expect(mocks.requestViralCommentInsight).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+
+      mocks.collectPostCommentsOnPhone.mockResolvedValue({
+        syncedCount: 12,
+        totalComments: 12,
+        openedTarget: "https://www.instagram.com/p/DZkhs6eNtup/",
+        commentSheetOpened: true,
+        newDeviceComments: 12,
+        phoneSummary: "ok",
+        post: { id: POST },
+      });
+      const collectRes = await session.call("collect_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(collectRes.isError).toBeFalsy();
+      expect(mocks.collectPostCommentsOnPhone).toHaveBeenCalledWith(actor, POST, {
+        requestId: REQUEST,
+        screens: 3,
+      });
+
+      mocks.publishOnPhone.mockResolvedValue({ id: TASK, status: "reconciling", phoneState: "dry_run" });
+      const pubRes = await session.call("publish_task_on_phone", {
+        taskId: TASK,
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+      expect(pubRes.isError).toBeFalsy();
+      expect(mocks.publishOnPhone).toHaveBeenCalledWith(actor, TASK, {
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+    } finally {
+      await session.close();
+    }
+  });
 });
 
 describe("MCP 工具的结果要如实", () => {
@@ -697,6 +975,130 @@ describe("MCP 工具的结果要如实", () => {
       await session.close();
     }
   });
+
+  it("Hydrogen 爆款拆解、稿件诊断、采用润色、看素材写稿与短视频合成工具正确透传到 core", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.requestViralBreakdown.mockResolvedValue({ id: "job-vb", status: "queued" });
+    mocks.requestContentAdvice.mockResolvedValue({ id: "job-ca", status: "queued" });
+    mocks.adoptContentAdvice.mockResolvedValue({ id: CONTENT });
+    mocks.requestAssetDraft.mockResolvedValue({ id: "job-ad", status: "queued" });
+    mocks.synthesizeVideo.mockResolvedValue({ content: { id: CONTENT }, videoAsset: { id: BASELINE } });
+
+    const session = await connect(core);
+    try {
+      const vb = await session.call("request_viral_breakdown", {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+      expect(vb.isError).toBeFalsy();
+      expect(mocks.requestViralBreakdown).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+
+      const ca = await session.call("request_content_advice", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+      expect(ca.isError).toBeFalsy();
+      expect(mocks.requestContentAdvice).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+
+      const adopt = await session.call("adopt_content_advice", {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(adopt.isError).toBeFalsy();
+      expect(mocks.adoptContentAdvice).toHaveBeenCalledWith(actor, {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      const ad = await session.call("request_asset_draft", {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+      expect(ad.isError).toBeFalsy();
+      expect(mocks.requestAssetDraft).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+
+      const sv = await session.call("synthesize_content_video", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(sv.isError).toBeFalsy();
+      expect(mocks.synthesizeVideo).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      mocks.syncPostComments.mockResolvedValue({ syncedCount: 6, totalComments: 6, post: { id: POST } });
+      const syncRes = await session.call("sync_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(syncRes.isError).toBeFalsy();
+      expect(mocks.syncPostComments).toHaveBeenCalledWith(actor, POST, { requestId: REQUEST });
+
+      mocks.requestViralCommentInsight.mockResolvedValue({ id: "job-vci", status: "queued" });
+      const vci = await session.call("request_viral_comment_insight", {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+      expect(vci.isError).toBeFalsy();
+      expect(mocks.requestViralCommentInsight).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+
+      mocks.collectPostCommentsOnPhone.mockResolvedValue({
+        syncedCount: 12,
+        totalComments: 12,
+        openedTarget: "https://www.instagram.com/p/DZkhs6eNtup/",
+        commentSheetOpened: true,
+        newDeviceComments: 12,
+        phoneSummary: "ok",
+        post: { id: POST },
+      });
+      const collectRes = await session.call("collect_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(collectRes.isError).toBeFalsy();
+      expect(mocks.collectPostCommentsOnPhone).toHaveBeenCalledWith(actor, POST, {
+        requestId: REQUEST,
+        screens: 3,
+      });
+
+      mocks.publishOnPhone.mockResolvedValue({ id: TASK, status: "reconciling", phoneState: "dry_run" });
+      const pubRes = await session.call("publish_task_on_phone", {
+        taskId: TASK,
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+      expect(pubRes.isError).toBeFalsy();
+      expect(mocks.publishOnPhone).toHaveBeenCalledWith(actor, TASK, {
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+    } finally {
+      await session.close();
+    }
+  });
 });
 
 describe("爆款库与达人库的工具", () => {
@@ -751,6 +1153,130 @@ describe("爆款库与达人库的工具", () => {
       expect(missing.isError).toBe(true);
       expect(JSON.parse(missing.text)).toEqual({
         error: { code: "NOT_FOUND", message: "记录不存在或无权访问", details: null },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("Hydrogen 爆款拆解、稿件诊断、采用润色、看素材写稿与短视频合成工具正确透传到 core", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.requestViralBreakdown.mockResolvedValue({ id: "job-vb", status: "queued" });
+    mocks.requestContentAdvice.mockResolvedValue({ id: "job-ca", status: "queued" });
+    mocks.adoptContentAdvice.mockResolvedValue({ id: CONTENT });
+    mocks.requestAssetDraft.mockResolvedValue({ id: "job-ad", status: "queued" });
+    mocks.synthesizeVideo.mockResolvedValue({ content: { id: CONTENT }, videoAsset: { id: BASELINE } });
+
+    const session = await connect(core);
+    try {
+      const vb = await session.call("request_viral_breakdown", {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+      expect(vb.isError).toBeFalsy();
+      expect(mocks.requestViralBreakdown).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+
+      const ca = await session.call("request_content_advice", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+      expect(ca.isError).toBeFalsy();
+      expect(mocks.requestContentAdvice).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+
+      const adopt = await session.call("adopt_content_advice", {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(adopt.isError).toBeFalsy();
+      expect(mocks.adoptContentAdvice).toHaveBeenCalledWith(actor, {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      const ad = await session.call("request_asset_draft", {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+      expect(ad.isError).toBeFalsy();
+      expect(mocks.requestAssetDraft).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+
+      const sv = await session.call("synthesize_content_video", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(sv.isError).toBeFalsy();
+      expect(mocks.synthesizeVideo).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      mocks.syncPostComments.mockResolvedValue({ syncedCount: 6, totalComments: 6, post: { id: POST } });
+      const syncRes = await session.call("sync_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(syncRes.isError).toBeFalsy();
+      expect(mocks.syncPostComments).toHaveBeenCalledWith(actor, POST, { requestId: REQUEST });
+
+      mocks.requestViralCommentInsight.mockResolvedValue({ id: "job-vci", status: "queued" });
+      const vci = await session.call("request_viral_comment_insight", {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+      expect(vci.isError).toBeFalsy();
+      expect(mocks.requestViralCommentInsight).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+
+      mocks.collectPostCommentsOnPhone.mockResolvedValue({
+        syncedCount: 12,
+        totalComments: 12,
+        openedTarget: "https://www.instagram.com/p/DZkhs6eNtup/",
+        commentSheetOpened: true,
+        newDeviceComments: 12,
+        phoneSummary: "ok",
+        post: { id: POST },
+      });
+      const collectRes = await session.call("collect_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(collectRes.isError).toBeFalsy();
+      expect(mocks.collectPostCommentsOnPhone).toHaveBeenCalledWith(actor, POST, {
+        requestId: REQUEST,
+        screens: 3,
+      });
+
+      mocks.publishOnPhone.mockResolvedValue({ id: TASK, status: "reconciling", phoneState: "dry_run" });
+      const pubRes = await session.call("publish_task_on_phone", {
+        taskId: TASK,
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+      expect(pubRes.isError).toBeFalsy();
+      expect(mocks.publishOnPhone).toHaveBeenCalledWith(actor, TASK, {
+        requestId: REQUEST,
+        mode: "dry_run_stay",
       });
     } finally {
       await session.close();
@@ -811,6 +1337,9 @@ describe("MCP 工具的入参校验", () => {
           { requestId: REQUEST, displayName: "保留字测试", sourceCode: "src" },
           "系统保留字",
         ],
+        ["request_viral_breakdown", { requestId: "bad-uuid", postId: POST }, ""],
+        ["request_asset_draft", { requestId: REQUEST, assetIds: [] }, "至少一份"],
+        ["synthesize_content_video", { requestId: REQUEST, contentId: CONTENT }, ""],
       ];
       for (const [name, args, hint] of attempts) {
         const outcome = await session.call(name, args);
@@ -819,6 +1348,130 @@ describe("MCP 工具的入参校验", () => {
         if (hint) expect(outcome.text, name).toContain(hint);
       }
       for (const mock of Object.values(mocks)) expect(mock).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("Hydrogen 爆款拆解、稿件诊断、采用润色、看素材写稿与短视频合成工具正确透传到 core", async () => {
+    const { core, mocks } = fakeCore();
+    mocks.requestViralBreakdown.mockResolvedValue({ id: "job-vb", status: "queued" });
+    mocks.requestContentAdvice.mockResolvedValue({ id: "job-ca", status: "queued" });
+    mocks.adoptContentAdvice.mockResolvedValue({ id: CONTENT });
+    mocks.requestAssetDraft.mockResolvedValue({ id: "job-ad", status: "queued" });
+    mocks.synthesizeVideo.mockResolvedValue({ content: { id: CONTENT }, videoAsset: { id: BASELINE } });
+
+    const session = await connect(core);
+    try {
+      const vb = await session.call("request_viral_breakdown", {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+      expect(vb.isError).toBeFalsy();
+      expect(mocks.requestViralBreakdown).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        focusNote: "拆前 3 秒钩子",
+      });
+
+      const ca = await session.call("request_content_advice", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+      expect(ca.isError).toBeFalsy();
+      expect(mocks.requestContentAdvice).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        targetPlacement: "reels",
+      });
+
+      const adopt = await session.call("adopt_content_advice", {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(adopt.isError).toBeFalsy();
+      expect(mocks.adoptContentAdvice).toHaveBeenCalledWith(actor, {
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      const ad = await session.call("request_asset_draft", {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+      expect(ad.isError).toBeFalsy();
+      expect(mocks.requestAssetDraft).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        assetIds: [BASELINE],
+        contentFormat: "short_video",
+      });
+
+      const sv = await session.call("synthesize_content_video", {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+      expect(sv.isError).toBeFalsy();
+      expect(mocks.synthesizeVideo).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        contentId: CONTENT,
+        baseVersionId: BASELINE,
+      });
+
+      mocks.syncPostComments.mockResolvedValue({ syncedCount: 6, totalComments: 6, post: { id: POST } });
+      const syncRes = await session.call("sync_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(syncRes.isError).toBeFalsy();
+      expect(mocks.syncPostComments).toHaveBeenCalledWith(actor, POST, { requestId: REQUEST });
+
+      mocks.requestViralCommentInsight.mockResolvedValue({ id: "job-vci", status: "queued" });
+      const vci = await session.call("request_viral_comment_insight", {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+      expect(vci.isError).toBeFalsy();
+      expect(mocks.requestViralCommentInsight).toHaveBeenCalledWith(actor, {
+        requestId: REQUEST,
+        postId: POST,
+        instruction: "看评论区对续航与价格的真实顾虑",
+      });
+
+      mocks.collectPostCommentsOnPhone.mockResolvedValue({
+        syncedCount: 12,
+        totalComments: 12,
+        openedTarget: "https://www.instagram.com/p/DZkhs6eNtup/",
+        commentSheetOpened: true,
+        newDeviceComments: 12,
+        phoneSummary: "ok",
+        post: { id: POST },
+      });
+      const collectRes = await session.call("collect_viral_post_comments", {
+        postId: POST,
+        requestId: REQUEST,
+      });
+      expect(collectRes.isError).toBeFalsy();
+      expect(mocks.collectPostCommentsOnPhone).toHaveBeenCalledWith(actor, POST, {
+        requestId: REQUEST,
+        screens: 3,
+      });
+
+      mocks.publishOnPhone.mockResolvedValue({ id: TASK, status: "reconciling", phoneState: "dry_run" });
+      const pubRes = await session.call("publish_task_on_phone", {
+        taskId: TASK,
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
+      expect(pubRes.isError).toBeFalsy();
+      expect(mocks.publishOnPhone).toHaveBeenCalledWith(actor, TASK, {
+        requestId: REQUEST,
+        mode: "dry_run_stay",
+      });
     } finally {
       await session.close();
     }

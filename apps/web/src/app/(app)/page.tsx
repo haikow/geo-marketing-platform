@@ -3,7 +3,7 @@
 
 import type { ContentCounters, ContentListItem } from "@geo-platform/core";
 import { getCore } from "@geo-platform/core";
-import { type ContentTab, contentTabs, SOURCE_TYPE_LABELS } from "@geo-platform/shared";
+import { type ContentFormat, type ContentTab, contentTabs, SOURCE_TYPE_LABELS } from "@geo-platform/shared";
 import { cn } from "cn";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { formatStamp } from "@/lib/format";
 import { taskHref } from "@/lib/links";
 import { languageLabel } from "@/lib/locale";
-import { getGenerationContext, requirePageActor } from "@/lib/server/pages";
+import { getGenerationContext, listAssetsFor, requirePageActor } from "@/lib/server/pages";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** 监测页“在新选题中引用”带过来的证据：页签加记录编号 */
@@ -71,7 +71,17 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
   const core = getCore();
   const cite = typeof params.cite === "string" ? CITE_PATTERN.exec(params.cite) : null;
   const viralId = typeof params.viral === "string" && VIRAL_PATTERN.test(params.viral) ? params.viral : null;
-  const [{ items, counters, nextCursor }, catalog, generation, todayJobs, citation, viralSeed] =
+  const angleRaw = textParam(params.angle);
+  const viralAngle = angleRaw && /^\d+$/.test(angleRaw) ? Number.parseInt(angleRaw, 10) : undefined;
+  const insightIdeaRaw = textParam(params.insightIdea);
+  const viralInsightIdea =
+    insightIdeaRaw && /^\d+$/.test(insightIdeaRaw) ? Number.parseInt(insightIdeaRaw, 10) : undefined;
+  const commentRaw = textParam(params.comment);
+  const viralCommentId = commentRaw && VIRAL_PATTERN.test(commentRaw) ? commentRaw : undefined;
+  const formatRaw = textParam(params.format);
+  const viralFormat: ContentFormat | undefined =
+    formatRaw === "short_video" || formatRaw === "image_post" ? formatRaw : undefined;
+  const [{ items, counters, nextCursor }, catalog, generation, todayJobs, citation, viralSeed, assets] =
     await Promise.all([
       core.content.listContents(actor, {
         tab: filters.tab,
@@ -93,7 +103,17 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
             .catch(() => null)
         : null,
       // 爆款库的帖子读不到（已不存在）就当没带，列表照常打开。
-      viralId ? core.viral.getIdeaSeed(actor, viralId).catch(() => null) : null,
+      viralId
+        ? core.viral
+            .getIdeaSeed(actor, viralId, {
+              angleIndex: viralAngle,
+              insightIdeaIndex: viralInsightIdea,
+              commentId: viralCommentId,
+              format: viralFormat,
+            })
+            .catch(() => null)
+        : null,
+      listAssetsFor(actor).catch(() => []),
     ]);
   // 按“待发布 / 已发布 / 发布异常”筛选时，一行代表的是命中该卡的那条任务；其余看当前版本的进度。
   const showTask =
@@ -116,6 +136,7 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
         <AiCreateDialog
           quota={generation.quota}
           catalog={catalog}
+          assets={assets}
           canRequest={generation.canRequest}
           pollLimitMs={generation.pollLimitMs}
           todayJobs={todayJobs}
@@ -125,7 +146,8 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
             viralSeed
               ? {
                   text: viralSeed.text,
-                  note: "创作想法带入的是爆款库一条帖子的参考。它只是题材：请写成我们自己的原创内容，不要照搬原文；成稿要由你确认后才会发布。",
+                  recommendedFormat: viralSeed.recommendedFormat,
+                  note: "创作想法带入的是爆款帖子的 Hydrogen 拆解参考。它只是题材：Hydrogen 会结合我方生效产品事实生成原创内容；成稿需由你确认后才发布。",
                 }
               : null
           }

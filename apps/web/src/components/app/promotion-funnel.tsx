@@ -22,6 +22,7 @@ import { StoreReportDialog } from "@/components/app/promotion-report-dialog";
 import { Button } from "@/components/ui/button";
 import { promotionHref, taskHref } from "@/lib/links";
 import { reportStatusText, type StoreFigures, shortDay, storeLines } from "@/lib/promotion";
+import { copyTextToClipboard } from "@/lib/request-key";
 
 const PLATFORMS = ["ios", "android"] as const;
 
@@ -79,11 +80,7 @@ export function PromotionFunnel({ funnel, campaign, events }: PromotionFunnelPro
 
   async function copyTaskDerivedLink() {
     if (!funnel.masterLink?.derivedUrl) return;
-    try {
-      await navigator.clipboard.writeText(funnel.masterLink.derivedUrl);
-    } catch {
-      // fallback ignored
-    }
+    await copyTextToClipboard(funnel.masterLink.derivedUrl);
     toast.success("已复制本任务锁定的专属推广链接");
   }
 

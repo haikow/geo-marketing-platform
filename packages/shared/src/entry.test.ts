@@ -25,6 +25,20 @@ describe("页面入口的乐观跳转", () => {
     expect(entryRedirect({ pathname: "/api/mcp", search: "", hasSessionCookie: false })).toBeNull();
   });
 
+  it("公开推广短链与双店选择落地页不跳转：未登录的外部访客必须直接触发分流跳转", () => {
+    expect(
+      entryRedirect({ pathname: "/r/aigutta-app", search: "?src=instagram", hasSessionCookie: false }),
+    ).toBeNull();
+    expect(entryRedirect({ pathname: "/promo/TRK-1001", search: "", hasSessionCookie: false })).toBeNull();
+    expect(
+      entryRedirect({
+        pathname: "/promo/TRK-1001/go",
+        search: "?store=ios&src=instagram",
+        hasSessionCookie: false,
+      }),
+    ).toBeNull();
+  });
+
   it("原地址只接受站内路径，防止被利用做成跳转到外站", () => {
     expect(entryRedirect({ pathname: "//evil.example.com", search: "", hasSessionCookie: false })).toBe(
       "/login?next=%2F",

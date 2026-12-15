@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ApiError, apiWithProgress, errorMessage, type Jsonified } from "@/lib/api-client";
 import { formatDate } from "@/lib/format";
+import { generateUuid } from "@/lib/request-key";
 
 /** 原型里上传这一步的标题是 21 号，右上角没有“关闭”，靠底部的“返回选图”回来。 */
 const TITLE_CLASS_NAME = "text-[21px] leading-snug font-bold text-[#19283A]";
@@ -101,7 +102,7 @@ export function AssetPickerDialog({
   const [error, setError] = useState<string | null>(null);
   const [failure, setFailure] = useState<UploadFailure | null>(null);
   // 同一份填写重试时沿用同一个幂等键；任何一项改了就换新的。
-  const requestId = useRef(crypto.randomUUID());
+  const requestId = useRef(generateUuid());
 
   useEffect(() => {
     if (open) {
@@ -133,7 +134,7 @@ export function AssetPickerDialog({
   }
 
   function editUpload(change: () => void) {
-    requestId.current = crypto.randomUUID();
+    requestId.current = generateUuid();
     setError(null);
     change();
   }

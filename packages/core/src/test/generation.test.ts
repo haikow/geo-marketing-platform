@@ -86,7 +86,7 @@ describe("AI 选题与成稿（PRD 3.4.6 / 5.1）", () => {
       .from(generationJobTable)
       .where(eq(generationJobTable.id, job.id));
     const input = row?.input as { prompt: string; snapshot: Record<string, unknown> };
-    expect(row?.promptVersion).toBe("topics-v1");
+    expect(row?.promptVersion).toBe("hydrogen-topics-v2");
     expect(input.prompt).toContain("AIGUTTA Pendant, a wearable pendant");
     expect(input.prompt).toContain("travel accessory");
     expect(input.prompt).toContain("<<<EVIDENCE");

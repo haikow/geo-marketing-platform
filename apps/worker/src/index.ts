@@ -1,14 +1,70 @@
 // 后台进程：消费 AI 生成任务。与 web 分开部署，共用同一个 Postgres。
 //   pnpm --filter @geo-platform/worker dev
 
-import { GENERATION_JOB_NAME, getCore } from "@geo-platform/core";
+import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { type AssetStore, attachAssetStore, GENERATION_JOB_NAME, getCore } from "@geo-platform/core";
 import { closeDb } from "@geo-platform/db";
 import { createBoss, ensureGenerationQueue } from "@geo-platform/jobs";
 
 const SWEEP_INTERVAL_MS = 30_000;
 const STALE_AFTER_MS = 60_000;
 
+function createWorkerAssetStore(): AssetStore {
+  const webRoot = path.resolve(import.meta.dirname, "../../web");
+  const root = process.env.ASSET_DIR
+    ? path.isAbsolute(process.env.ASSET_DIR)
+      ? process.env.ASSET_DIR
+      : path.resolve(webRoot, process.env.ASSET_DIR)
+    : path.resolve(webRoot, ".data/assets");
+  const publicAssets = path.resolve(webRoot, "public/assets");
+
+  const resolveIn = (base: string, key: string): string => {
+    const target = path.resolve(base, key);
+    if (!target.startsWith(`${base}${path.sep}`)) throw new Error("文件路径不在素材目录内");
+    return target;
+  };
+
+  return {
+    async put(key, data) {
+      const target = resolveIn(root, key);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, data);
+      return `/files/assets/${key}`;
+    },
+    async open(key) {
+      const bases = key.startsWith("demo/") ? [root, publicAssets] : [root];
+      for (const base of bases) {
+        let target: string;
+        try {
+          target = resolveIn(base, key);
+        } catch {
+          continue;
+        }
+        const info = await stat(target).catch(() => null);
+        if (!info?.isFile()) continue;
+        return {
+          size: info.size,
+          read: async ({ start, end }) => {
+            if (start === 0 && end >= info.size - 1) return readFile(target);
+            const handle = await open(target, "r");
+            try {
+              const buf = Buffer.alloc(end - start + 1);
+              const { bytesRead } = await handle.read(buf, 0, buf.byteLength, start);
+              return buf.subarray(0, bytesRead);
+            } finally {
+              await handle.close();
+            }
+          },
+        };
+      }
+      return null;
+    },
+  };
+}
+
 async function main(): Promise<void> {
+  attachAssetStore(createWorkerAssetStore());
   const core = getCore();
   const boss = createBoss({ max: 2, applicationName: "geo-worker" });
   boss.on("error", (error) => console.error("[队列]", error));

@@ -29,6 +29,7 @@ export default async function ContentPage({ params }: PageProps<"/contents/[id]"
     tasks,
     generation,
     candidateJob,
+    adviceJob,
     binding,
     promotionConfig,
     masterLink,
@@ -44,8 +45,9 @@ export default async function ContentPage({ params }: PageProps<"/contents/[id]"
       .listTasks(actor, { contentId: id, limit: 20 })
       .catch(() => ({ items: [], nextCursor: null })),
     getGenerationContext(actor),
-    // 当天还没处理完的“修改想法”候选：刷新页面后接着显示进度、预览或失败。
+    // 当天还没处理完的“修改想法/看素材”候选与 Hydrogen 诊断建议任务
     core.generation.candidateJobFor(actor, id),
+    core.generation.contentAdviceJobFor(actor, id).catch(() => null),
     // 稿件当前的 App 推广入口、唯一主推广链接与全平台字典
     core.promotion.getBinding(actor, id).catch(() => null),
     core.promotion.getConfig().catch(() => null),
@@ -68,6 +70,7 @@ export default async function ContentPage({ params }: PageProps<"/contents/[id]"
       canRequest={generation.canRequest}
       pollLimitMs={generation.pollLimitMs}
       candidateJob={candidateJob}
+      adviceJob={adviceJob}
       binding={binding}
       masterLink={masterLink}
       platforms={platforms}

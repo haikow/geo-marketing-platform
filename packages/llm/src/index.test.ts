@@ -158,3 +158,109 @@ describe("createLlmGateway 对真实 HTTP 接口的行为", () => {
     );
   });
 });
+
+describe("createLlmGateway 对内置 Hydrogen (hydrogen://local) 的行为", () => {
+  it("直连 Hydrogen CLI 返回结构化 JSON，并携带多模态媒体目录后自动清理临时文件", async () => {
+    const calls: Array<{ args: string[]; cwd: string; envKeys: string[] }> = [];
+    process.env.ANTIGRAVITY_NESTED_TEST = "should_be_stripped";
+    let capturedScratchDir = "";
+
+    const gateway = createLlmGateway(
+      {
+        ...llmConfig(),
+        LLM_BASE_URL: "hydrogen://local",
+        LLM_MODEL: "gemini-4-hydrogen-medium",
+        LLM_REASONING_EFFORT: "default",
+      },
+      {
+        agyBin: process.execPath,
+        hydrogenRunner: async ({ args, cwd, env }) => {
+          capturedScratchDir = cwd;
+          calls.push({ args, cwd, envKeys: Object.keys(env) });
+          return {
+            exitCode: 0,
+            stderr: "",
+            timedOut: false,
+            stdout: JSON.stringify({
+              status: "SUCCESS",
+              conversation_id: "conv-hy-1",
+              response: '```json\n{"title":"Hydrogen Multimodal"}\n```',
+              usage: { input_tokens: 180, output_tokens: 42 },
+            }),
+          };
+        },
+      },
+    );
+
+    const ping = await gateway.ping();
+    expect(ping.ok).toBe(true);
+
+    const result = await gateway.generateStructured({
+      instructions: "Analyze attached image",
+      prompt: "Describe title",
+      schema,
+      media: [{ kind: "image", mimeType: "image/png", data: new Uint8Array([137, 80, 78, 71]) }],
+    });
+
+    expect(result.output).toEqual({ title: "Hydrogen Multimodal" });
+    expect(result.model).toBe("gemini-4-hydrogen-medium");
+    expect(result.providerRequestId).toBe("conv-hy-1");
+    expect(result.usage).toEqual({ inputTokens: 180, outputTokens: 42 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toContain("--add-dir");
+    expect(calls[0]?.envKeys).not.toContain("ANTIGRAVITY_NESTED_TEST");
+    delete process.env.ANTIGRAVITY_NESTED_TEST;
+
+    const { stat } = await import("node:fs/promises");
+    await expect(stat(capturedScratchDir)).rejects.toThrow();
+  });
+
+  it("首次输出漏字段时在同一会话内自动修复一次并通过校验", async () => {
+    let attempt = 0;
+    const gateway = createLlmGateway(
+      {
+        ...llmConfig(),
+        LLM_BASE_URL: "hydrogen://local",
+        LLM_MODEL: "gemini-4-hydrogen-low",
+        LLM_TIMEOUT_MS: 60_000,
+      },
+      {
+        agyBin: process.execPath,
+        hydrogenRunner: async ({ args }) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              timedOut: false,
+              stdout: JSON.stringify({
+                status: "SUCCESS",
+                conversation_id: "conv-repair-1",
+                response: '{"wrong_field":"oops"}',
+                usage: { input_tokens: 50, output_tokens: 10 },
+              }),
+            };
+          }
+          expect(args).toContain("-r");
+          expect(args).toContain("conv-repair-1");
+          return {
+            exitCode: 0,
+            stderr: "",
+            timedOut: false,
+            stdout: JSON.stringify({
+              status: "SUCCESS",
+              conversation_id: "conv-repair-1",
+              response: '{"title":"Repaired Title"}',
+              usage: { input_tokens: 30, output_tokens: 12 },
+            }),
+          };
+        },
+      },
+    );
+
+    const result = await gateway.generateStructured({ instructions: "", prompt: "p", schema });
+    expect(attempt).toBe(2);
+    expect(result.output).toEqual({ title: "Repaired Title" });
+    expect(result.usage).toEqual({ inputTokens: 80, outputTokens: 22 });
+  });
+});

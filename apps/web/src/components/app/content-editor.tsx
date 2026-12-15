@@ -29,6 +29,7 @@ import {
   PUBLISH_MODE_LABELS,
   PUBLISH_PLACEMENT_LABELS,
   SOURCE_TYPE_LABELS,
+  type VideoScript,
 } from "@geo-platform/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -38,6 +39,8 @@ import { AssetPickerDialog, licenseLabel } from "@/components/app/asset-picker-d
 import { ConfirmPublishDialog, type ResolvedConfirmTarget } from "@/components/app/confirm-publish-dialog";
 import { CreativeIdeaDialogs } from "@/components/app/creative-idea-dialogs";
 import { cellClassName, DataTable } from "@/components/app/data-table";
+import type { Job } from "@/components/app/generation-status";
+import { HydrogenAssistantPanel, VideoStoryboardPanel } from "@/components/app/hydrogen-editor-panels";
 import { Notice } from "@/components/app/notice";
 import { PageHeader } from "@/components/app/page-header";
 import { Panel } from "@/components/app/panel";
@@ -62,7 +65,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api, errorMessage } from "@/lib/api-client";
 import { taskHref } from "@/lib/links";
-import { useRequestKey } from "@/lib/request-key";
+import { copyTextToClipboard, generateUuid, useRequestKey } from "@/lib/request-key";
 import { noteTaskHint } from "@/lib/task-hint";
 
 interface ContentEditorProps {
@@ -80,6 +83,8 @@ interface ContentEditorProps {
   pollLimitMs: number;
   /** 这篇稿件当天还没处理完的“修改想法”候选；没有就是 null */
   candidateJob: GenerationJobView | null;
+  /** 这篇稿件当天还没处理完的 Hydrogen 诊断建议任务 */
+  adviceJob?: GenerationJobView | null;
   /** 稿件当前生效的 App 推广入口；没有就是普通内容 */
   binding: PromotionBindingView | null;
   /** 稿件对应的唯一智能主推广链接及全平台派生地址 */
@@ -129,6 +134,7 @@ export function ContentEditor({
   canRequest,
   pollLimitMs,
   candidateJob,
+  adviceJob = null,
   binding,
   masterLink = null,
   platforms = [],
@@ -176,6 +182,7 @@ export function ContentEditor({
         canRequest={canRequest}
         pollLimitMs={pollLimitMs}
         candidateJob={candidateJob}
+        adviceJob={adviceJob}
         binding={binding}
         masterLink={masterLink}
         platforms={platforms}
@@ -241,6 +248,7 @@ function EditorForm({
   canRequest,
   pollLimitMs,
   candidateJob,
+  adviceJob = null,
   binding,
   masterLink = null,
   platforms = [],
@@ -260,11 +268,13 @@ function EditorForm({
   const primaryAccount = effectiveAccounts[0] ?? null;
 
   const [ideaOpen, setIdeaOpen] = useState(false);
+  const [externalCandidateJob, setExternalCandidateJob] = useState<Job | null>(null);
   const [topic, setTopic] = useState(version?.topic ?? "");
   const [title, setTitle] = useState(version?.title ?? "");
   const [body, setBody] = useState(version?.body ?? "");
   const [hashtags, setHashtags] = useState((version?.hashtags ?? []).join(" "));
   const [assetIds, setAssetIds] = useState((version?.assets ?? []).map((asset) => asset.id));
+  const [videoScript, setVideoScript] = useState<VideoScript | null>(version?.videoScript ?? null);
   const [pending, setPending] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [snapshotVersion, setSnapshotVersion] = useState<{ id: string; versionNo: number } | null>(null);
@@ -287,7 +297,7 @@ function EditorForm({
   );
   const [timeErrorVisible, setTimeErrorVisible] = useState(false);
   // 新建稿件时的幂等键：同一次填写里重试都用它，不会重复建稿。
-  const requestId = useRef(crypto.randomUUID());
+  const requestId = useRef(generateUuid());
   const settingsRef = useRef<HTMLDivElement>(null);
   const timeInputRef = useRef<HTMLInputElement>(null);
   const tasksPanelRef = useRef<HTMLDivElement>(null);
@@ -307,16 +317,7 @@ function EditorForm({
   }, [masterLink]);
 
   async function copyShortLink(label: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const helper = document.createElement("textarea");
-      helper.value = text;
-      document.body.append(helper);
-      helper.select();
-      document.execCommand("copy");
-      helper.remove();
-    }
+    await copyTextToClipboard(text);
     toast.success(label);
   }
 
@@ -327,13 +328,15 @@ function EditorForm({
     if (failure.ambiguous) timeInputRef.current?.focus();
   }, [failure]);
 
+  const scriptChanged = JSON.stringify(videoScript) !== JSON.stringify(version?.videoScript ?? null);
   const dirty =
     detail === null ||
     topic !== (version?.topic ?? "") ||
     title !== (version?.title ?? "") ||
     body !== (version?.body ?? "") ||
     hashtags !== (version?.hashtags ?? []).join(" ") ||
-    assetIds.join() !== (version?.assets ?? []).map((asset) => asset.id).join();
+    assetIds.join() !== (version?.assets ?? []).map((asset) => asset.id).join() ||
+    scriptChanged;
 
   const subtitle = !detail
     ? "人工稿 · 未保存"
@@ -397,6 +400,8 @@ function EditorForm({
       body,
       hashtags: hashtags.split(/\s+/).filter((tag) => tag.length > 0),
       assetIds,
+      contentFormat: videoScript ? ("short_video" as const) : ("image_post" as const),
+      videoScript,
     };
     try {
       if (!detail || !version) {
@@ -700,6 +705,24 @@ function EditorForm({
             </div>
           </Panel>
 
+          <VideoStoryboardPanel
+            detail={detail}
+            versionId={version?.id ?? null}
+            title={title}
+            body={body}
+            videoScript={videoScript}
+            onChangeScript={(next) => {
+              onEdited();
+              setVideoScript(next);
+            }}
+            assets={assets}
+            selectedAssetIds={assetIds}
+            dirty={dirty}
+            onSynthesized={(videoAsset) => {
+              onUploaded(videoAsset);
+            }}
+          />
+
           {detail && (
             <div ref={tasksPanelRef}>
               <Panel title="版本与发布证据">
@@ -778,6 +801,18 @@ function EditorForm({
         </div>
 
         <div className="flex min-w-0 flex-col gap-5">
+          <HydrogenAssistantPanel
+            detail={detail}
+            selectedAssetIds={assetIds}
+            targetPlacement={targets[0]?.placement}
+            canRequest={canRequest}
+            dirty={dirty}
+            pollLimitMs={pollLimitMs}
+            initialAdviceJob={adviceJob}
+            onOpenIdeaDialog={() => setIdeaOpen(true)}
+            onCandidateCreated={(createdJob) => setExternalCandidateJob(createdJob)}
+          />
+
           <Panel title="预置产品资料">
             {catalog ? (
               <>
@@ -1073,13 +1108,15 @@ function EditorForm({
         </div>
       </div>
 
-      {detail?.creativeIdea ? (
+      {detail ? (
         <CreativeIdeaDialogs
           detail={detail}
           open={ideaOpen}
           onOpenChange={setIdeaOpen}
           pollLimitMs={pollLimitMs}
           candidateJob={candidateJob}
+          externalCandidateJob={externalCandidateJob}
+          onExternalJobConsumed={() => setExternalCandidateJob(null)}
         />
       ) : null}
       <AssetPickerDialog

@@ -19,8 +19,10 @@ export function entryRedirect(input: {
   hasSessionCookie: boolean;
 }): string | null {
   const { pathname, search, hasSessionCookie } = input;
-  // 接口不跳转：由接口自己返回 401，页面和程序调用方都能正确处理。
-  if (pathname.startsWith("/api/")) return null;
+  // 接口与公开推广短链、双店选择落地页不跳转：接口由自己返回 401，外部访客点短链必须直接进入分流逻辑。
+  if (pathname.startsWith("/api/") || pathname.startsWith("/r/") || pathname.startsWith("/promo/")) {
+    return null;
+  }
   // 登录页不跳转。这里只知道 Cookie 在不在：把带着失效 Cookie 的访客当作已登录弹回首页，
   // 首页校验失败又会弹回登录页，来回不停。已登录者由登录页自己校验会话后跳走。
   if (pathname === "/login") return null;

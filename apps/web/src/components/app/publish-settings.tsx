@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { generateUuid } from "@/lib/request-key";
 import { formatUtcTime, formatZoneOffset, resolveWallTime, type TimeResolution } from "@/lib/schedule-time";
 
 export interface PublishTargetDraft {
@@ -107,7 +108,7 @@ export function PublishSettings({
     onTargetsChange([
       ...targets,
       {
-        key: crypto.randomUUID(),
+        key: generateUuid(),
         accountId: nextPair.account.id,
         placement: nextPair.placement,
         publishMode: "manual",

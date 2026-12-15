@@ -7,15 +7,28 @@ import { z } from "zod";
 const uuid = z.uuid();
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式应为 YYYY-MM-DD");
 
-/** 帖子的来源平台。instagram 由 instaHub 采集；其余平台目前只支持手工登记达人，采集以后再接。 */
-export const viralPlatforms = ["instagram", "xiaohongshu", "douyin", "tiktok", "youtube", "other"] as const;
+/** 帖子的来源平台。instagram、tiktok、x 由 instaHub 采集；其余平台目前支持手工登记达人。 */
+export const viralPlatforms = [
+  "instagram",
+  "x",
+  "tiktok",
+  "xiaohongshu",
+  "douyin",
+  "youtube",
+  "reddit",
+  "kickstarter",
+  "other",
+] as const;
 export type ViralPlatform = (typeof viralPlatforms)[number];
 export const VIRAL_PLATFORM_LABELS: Record<ViralPlatform, string> = {
   instagram: "Instagram",
+  x: "X",
+  tiktok: "TikTok",
   xiaohongshu: "小红书",
   douyin: "抖音",
-  tiktok: "TikTok",
   youtube: "YouTube",
+  reddit: "Reddit",
+  kickstarter: "Kickstarter",
   other: "其他",
 };
 
@@ -45,6 +58,26 @@ export const viralImportInput = z.object({
   dir: z.string().trim().min(1).max(1000).optional(),
 });
 
+/**
+ * 从管理员已保存的 instaHub 目录只读同步单条帖子的最新回传评论（out/comments.jsonl）。
+ * 供运营在手机打开该帖评论区回传导出后，直接在帖子弹窗内一键拉取最新评论（带 requestId 幂等）。
+ */
+export const viralPostCommentSyncInput = z.object({
+  requestId: uuid,
+});
+export type ViralPostCommentSyncInput = z.output<typeof viralPostCommentSyncInput>;
+
+/**
+ * 在页面点一下直接通过已配置的本机 instaHub 驱动 USB 连接手机打开该条原帖、展开并滑动评论区、
+ * 执行 sync + export 回传并同步入库（带 requestId 幂等）。
+ */
+export const viralPostPhoneCollectInput = z.object({
+  requestId: uuid,
+  /** 评论抽屉内下滑加载的屏数（默认 3 屏，兼顾高赞/热评覆盖率与响应耗时） */
+  screens: z.number().int().min(1).max(8).default(3),
+});
+export type ViralPostPhoneCollectInput = z.output<typeof viralPostPhoneCollectInput>;
+
 /** 归档（archived 为 true）或恢复一条帖子：与业务无关的帖子收起来，不再出现在默认范围里。 */
 export const viralArchiveInput = z.object({ archived: z.boolean() });
 
@@ -52,16 +85,54 @@ export const viralArchiveInput = z.object({ archived: z.boolean() });
 export const viralListScopes = ["hot", "video", "all", "archived"] as const;
 export type ViralListScope = (typeof viralListScopes)[number];
 
+/** 爆款评论的价值标签：由 core 按点赞量、产品词库与购买/痛点意图统一判定。 */
+export const viralCommentBadges = ["top_liked", "high_relevance", "buying_intent", "author_reply"] as const;
+export type ViralCommentBadge = (typeof viralCommentBadges)[number];
+export const VIRAL_COMMENT_BADGE_LABELS: Record<ViralCommentBadge, string> = {
+  top_liked: "高赞",
+  high_relevance: "强相关",
+  buying_intent: "求购/问价",
+  author_reply: "作者回复",
+};
+
 export const listViralPostsQuery = z.object({
   scope: z.enum(viralListScopes).default("hot"),
+  platform: z.enum(viralPlatforms).optional(),
   type: z.enum(viralPostTypes).optional(),
-  /** 按作者、文案或来源标签搜索 */
+  /** 仅看已采集到真实评论的帖子 */
+  hasComments: z.boolean().optional(),
+  /** 仅看低粉爆款（小粉丝高赞/高播/高藏赞比，排除纯大号惯性流量） */
+  lowFollowerViral: z.boolean().optional(),
+  /** 仅看带有转化/求购钩子的帖子（正文含挂车/Comment LINK/求链接或评论区密集求购问价） */
+  hasCommerceCta: z.boolean().optional(),
+  /** 排序方式：默认按榜单名次，也可按低粉爆款倍数、点赞量或最新时间排 */
+  sortBy: z.enum(["rank", "low_follower_ratio", "likes", "recent"]).optional(),
+  /** 按作者、文案、来源标签或已采集评论内容搜索 */
   q: z.string().trim().max(100).optional(),
   limit: z.number().int().min(1).max(100).default(24),
   /** 已经看过多少条 */
   cursor: z.number().int().nonnegative().default(0),
 });
 export type ListViralPostsQuery = z.output<typeof listViralPostsQuery>;
+
+/**
+ * 粘贴单条外部帖子/视频链接一键抓取无水印媒体与评论入库，并自动沉淀作者进达人候选池（带 requestId 幂等）。
+ * 支持小红书 / Instagram / TikTok / YouTube / X / Reddit / Kickstarter 链接。
+ */
+export const viralUrlIngestInput = z.object({
+  requestId: uuid,
+  url: z
+    .url({
+      error:
+        "请粘贴有效的帖子或视频链接（支持小红书 / Instagram / TikTok / YouTube / X / Reddit / Kickstarter）",
+    })
+    .max(1000, "链接最多 1000 个字符"),
+  /** 采集时一并展开评论区拉取真实评论 */
+  openComments: z.boolean().default(true),
+  /** 采集后立即下载该帖的无水印原片或封面图 */
+  downloadMedia: z.boolean().default(true),
+});
+export type ViralUrlIngestInput = z.output<typeof viralUrlIngestInput>;
 
 /** 拆解的每一项都自由填写；全部留空表示清掉这份拆解。 */
 const breakdownField = (label: string) => z.string().trim().max(500, `${label}最多 500 个字符`).default("");
@@ -74,6 +145,10 @@ export const viralBreakdownInput = z.object({
   visual: breakdownField("画面风格"),
   bgm: breakdownField("配乐"),
   note: breakdownField("可用之处"),
+  /** Hydrogen 或本人整理的我方产品改编建议 */
+  suggestion: z.string().trim().max(1000, "改编建议最多 1000 个字符").default(""),
+  /** 可直接带入“AI 创建”的原创切入角度 */
+  suggestedAngles: z.array(z.string().trim().min(1).max(200)).max(5).default([]),
 });
 export type ViralBreakdownInput = z.output<typeof viralBreakdownInput>;
 
@@ -158,6 +233,7 @@ export const logCreatorEventInput = z.object({
 export type LogCreatorEventInput = z.output<typeof logCreatorEventInput>;
 
 export const listCreatorsQuery = z.object({
+  platform: z.enum(viralPlatforms).optional(),
   status: z.enum(creatorStatuses).optional(),
   /** 按账号名、昵称或备注搜索 */
   q: z.string().trim().max(100).optional(),
@@ -168,3 +244,40 @@ export const listCreatorsQuery = z.object({
   cursor: z.number().int().nonnegative().default(0),
 });
 export type ListCreatorsQuery = z.output<typeof listCreatorsQuery>;
+
+/** 达人审核台不通过时的结构化拒因标签，用于沉淀淘汰样本与校准预筛分数。 */
+export const creatorRejectionReasons = [
+  "low_metrics",
+  "unstable_traffic",
+  "brand_account",
+  "style_mismatch",
+  "inactive",
+  "other",
+] as const;
+export type CreatorRejectionReason = (typeof creatorRejectionReasons)[number];
+export const CREATOR_REJECTION_REASON_LABELS: Record<CreatorRejectionReason, string> = {
+  low_metrics: "数据差",
+  unstable_traffic: "数据不稳定",
+  brand_account: "品牌号/官方号",
+  style_mismatch: "风格不符",
+  inactive: "更新太少",
+  other: "其他原因",
+};
+
+export const creatorTriageDecisions = ["approve", "decline", "defer"] as const;
+export type CreatorTriageDecision = (typeof creatorTriageDecisions)[number];
+
+/**
+ * 达人审核台一键分流（A 通过并认领建草稿 / D 不通过并记录拒因 / S 暂缓待定，带 requestId 幂等）。
+ * 系统只记录员工审核结论并生成个性化外联草稿（供员工点击打开邮箱草稿确认后发送），绝不自动外发垃圾信。
+ */
+export const triageCreatorInput = z.object({
+  requestId: uuid,
+  decision: z.enum(creatorTriageDecisions),
+  rejectionReason: z.enum(creatorRejectionReasons).optional(),
+  outreachDraft: z.string().trim().max(1000, "破冰草稿最多 1000 个字符").optional(),
+  contact: z.string().trim().max(200, "联系方式最多 200 个字符").optional(),
+  tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+  note: z.string().trim().max(1000, "备注最多 1000 个字符").optional(),
+});
+export type TriageCreatorInput = z.output<typeof triageCreatorInput>;

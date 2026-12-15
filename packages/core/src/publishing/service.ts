@@ -4,6 +4,7 @@
 
 import {
   assetTable,
+  auditLogTable,
   channelAccountTable,
   confirmationTable,
   contentAssetTable,
@@ -36,6 +37,7 @@ import {
   type PromotionMode,
   type PublishMode,
   type PublishPlacement,
+  publishTaskOnPhoneInput,
   type SourceType,
   type TaskStatus,
   type TrafficType,
@@ -43,10 +45,19 @@ import {
 import { and, desc, eq, inArray, lt, type SQL, sql } from "drizzle-orm";
 import { type Actor, assertOwned, requireScope } from "../actor.ts";
 import { writeAudit } from "../audit.ts";
+import type { AssetStore } from "../catalog.ts";
 import { assertAssetsUsable, type ContentAssetView, loadVersionAssets } from "../content/service.ts";
 import { resolveMasterUrl } from "../promotion/master-links.ts";
 import { applyTaskEvent } from "../tasks.ts";
+import { withUsbPhoneLock } from "../usb-phone-lock.ts";
 import { isUniqueViolation, parseInput } from "../validate.ts";
+import { resolveConfiguredInstaHubDir } from "../viral/service.ts";
+import {
+  defaultPhonePublisher,
+  isPhonePublishablePlatform,
+  type PhonePublisher,
+  type PhonePublishMedia,
+} from "./phone-publisher.ts";
 import { assertReceiptAccount, assertReceiptTime, normalizePostUrl, receiptRejected } from "./receipts.ts";
 
 export interface PublishTaskEventView {
@@ -150,6 +161,13 @@ export interface PublishTaskView extends PublishTaskSummary {
 
 /** 办理结果：任务当前的状态，加上给人看的一句话说明（例如“尚未到期”）。 */
 export type OperateTaskResult = PublishTaskView & { notice: string | null };
+
+export interface PhonePublishTaskResult extends OperateTaskResult {
+  phoneState: "dry_run" | "published" | "submitted";
+  instaHubTaskId: string;
+  permalink: string | null;
+  screenshotPath: string | null;
+}
 
 /** 任务、计划、稿件、版本、账号五张表联查后的一行。 */
 interface SummaryRow {
@@ -955,4 +973,316 @@ async function assertResumable(
     assets.map((asset) => asset.id),
     new Date(),
   );
+}
+
+function extensionForMime(mimeType: string): string {
+  switch (mimeType.toLowerCase()) {
+    case "video/mp4":
+      return ".mp4";
+    case "video/quicktime":
+      return ".mov";
+    case "image/png":
+      return ".png";
+    case "image/webp":
+      return ".webp";
+    default:
+      return ".jpg";
+  }
+}
+
+/**
+ * 通过本机 instaHub 插件驱动已连接的 USB 手机发送已获人工确认的锁定发布任务（带 requestId 幂等）。
+ * 坚守 PRD 2.1 人工门禁：
+ * 1. 调用者必须持有 publish:confirm 范围（Bot 令牌默认不含此范围）；
+ * 2. 任务必须属于本人、处于待发布或待对账状态、目标审批已通过（approved），且锁定素材许可在当前时刻仍有效；
+ * 3. dry_run_stay 推到手机停在发布确认页并转入“待对账”；publish 直接点击发送，仅当拿到可验证的真实 permalink 时才自动记为“成功”。
+ */
+export async function publishTaskOnPhone(
+  db: Db,
+  assetStore: AssetStore | null,
+  actor: Actor,
+  taskId: string,
+  raw: unknown,
+  publisher: PhonePublisher = defaultPhonePublisher,
+): Promise<PhonePublishTaskResult> {
+  requireScope(actor, "publish:confirm");
+  const input = parseInput(publishTaskOnPhoneInput, raw);
+
+  // 先核对归属与可读性（越权统一报 NOT_FOUND）
+  const currentView = await getPublishTask(db, actor, taskId);
+
+  const [existingAudit] = await db
+    .select()
+    .from(auditLogTable)
+    .where(
+      and(
+        eq(auditLogTable.objectType, "publish_task"),
+        eq(auditLogTable.objectId, taskId),
+        eq(auditLogTable.action, "task.phone_publish"),
+        eq(auditLogTable.requestId, input.requestId),
+      ),
+    )
+    .limit(1);
+  if (existingAudit) {
+    const meta = (existingAudit.metadata ?? {}) as {
+      phoneState?: "dry_run" | "published" | "submitted";
+      instaHubTaskId?: string;
+      permalink?: string | null;
+      screenshotPath?: string | null;
+      notice?: string | null;
+    };
+    return {
+      ...currentView,
+      notice: typeof meta.notice === "string" ? meta.notice : null,
+      phoneState: meta.phoneState ?? "dry_run",
+      instaHubTaskId: meta.instaHubTaskId ?? "replayed",
+      permalink: meta.permalink ?? currentView.receipt?.postUrl ?? null,
+      screenshotPath: meta.screenshotPath ?? null,
+    };
+  }
+
+  if (currentView.approvalStatus !== "approved") {
+    throw new DomainError("CONFLICT", "该发布目标尚未通过人工审批，请先审批通过后再推送手机发送");
+  }
+  if (
+    currentView.status !== "pending_manual" &&
+    currentView.status !== "pending" &&
+    currentView.status !== "reconciling"
+  ) {
+    throw new DomainError(
+      "INVALID_TRANSITION",
+      "只有处于待发布或待对账状态的任务可以推送手机发送（已成功、暂停或已取消的任务不能重复发送）",
+    );
+  }
+
+  const platformKey = currentView.account.platform.toLowerCase();
+  if (!isPhonePublishablePlatform(platformKey)) {
+    throw new DomainError(
+      "VALIDATION",
+      `instaHub 手机发帖目前支持 Instagram、X 与 YouTube，当前平台（${currentView.account.platform}）请按人工方式发布`,
+    );
+  }
+  if (currentView.placement === "story" || currentView.storySemiAuto) {
+    throw new DomainError(
+      "VALIDATION",
+      "Instagram Story 需在手机端手动添加链接贴纸（Link Sticker），请按页面上的 Story 半自动指引操作",
+    );
+  }
+
+  const instaHubDir = await resolveConfiguredInstaHubDir(db);
+  if (!instaHubDir) {
+    throw new DomainError(
+      "VALIDATION",
+      "还没有配置 instaHub 目录：请先由管理员在“爆款库”页面底部保存 instaHub 的 pc 目录",
+    );
+  }
+
+  // 发送前再次复查：确认期间至今素材授权没有过期、版本没有被篡改
+  const lockedAssetRow = await db.transaction(async (tx) => {
+    const task = await lockOwnedTask(tx, actor, taskId);
+    await assertResumable(tx, actor, task.versionId, task.publishMode, task.accountId);
+
+    const linked = await tx
+      .select({
+        id: assetTable.id,
+        kind: assetTable.kind,
+        storageKey: assetTable.storageKey,
+        mimeType: assetTable.mimeType,
+        sortOrder: contentAssetTable.sortOrder,
+      })
+      .from(contentAssetTable)
+      .innerJoin(assetTable, eq(assetTable.id, contentAssetTable.assetId))
+      .where(eq(contentAssetTable.versionId, task.versionId))
+      .orderBy(contentAssetTable.sortOrder);
+
+    // 视频优先（适配 Reels / Shorts / X 视频帖），否则取第一张授权图片
+    const videoAsset = linked.find((item) => item.kind === "video" || item.mimeType.startsWith("video/"));
+    return videoAsset ?? linked[0] ?? null;
+  });
+
+  if (platformKey === "instagram" && !lockedAssetRow) {
+    throw new DomainError("VALIDATION", "Instagram 发帖必须至少绑定一张已授权图片或一段短视频素材");
+  }
+  if (platformKey === "youtube" && !lockedAssetRow?.mimeType.startsWith("video/")) {
+    throw new DomainError("VALIDATION", "YouTube / Shorts 发帖必须绑定一段已授权的短视频素材（MP4）");
+  }
+
+  let mediaPayload: PhonePublishMedia | null = null;
+  if (lockedAssetRow) {
+    if (!assetStore) {
+      throw new DomainError("INTERNAL", "素材存储未初始化，无法读取锁定素材文件");
+    }
+    const opened = await assetStore.open(lockedAssetRow.storageKey);
+    if (!opened || opened.size <= 0) {
+      throw new DomainError("VALIDATION", "无法读取任务锁定的授权素材文件，请检查素材库文件是否存在");
+    }
+    const bytes = await opened.read({ start: 0, end: opened.size - 1 });
+    mediaPayload = {
+      bytes,
+      mimeType: lockedAssetRow.mimeType,
+      extension: extensionForMime(lockedAssetRow.mimeType),
+    };
+  }
+
+  // 组装锁定文案：若任务绑定了专属 ?src= 智能推广短链且正文中尚未包含，自动附在正文末尾，确保归因闭环不断链
+  const derivedUrl = currentView.promotion?.derivedUrl ?? null;
+  let bodyText = currentView.version.body.trim();
+  if (derivedUrl && !bodyText.includes(derivedUrl)) {
+    bodyText = bodyText ? `${bodyText}\n\n${derivedUrl}` : derivedUrl;
+  }
+  if (platformKey === "youtube" && currentView.version.title.trim()) {
+    const ytTitle = currentView.version.title.trim();
+    if (!bodyText.startsWith(ytTitle)) {
+      bodyText = `${ytTitle}\n\n${bodyText}`;
+    }
+  }
+
+  const phoneResult = await withUsbPhoneLock(
+    input.mode === "publish" ? `手机直发 ${currentView.code}` : `推送 ${currentView.code} 到手机确认页`,
+    () =>
+      publisher({
+        instaHubDir,
+        platform: platformKey,
+        mode: input.mode,
+        caption: bodyText,
+        hashtags: currentView.version.hashtags,
+        media: mediaPayload,
+      }),
+  );
+
+  let notice: string | null = null;
+  await db.transaction(async (tx) => {
+    const task = await lockOwnedTask(tx, actor, taskId);
+    const now = new Date();
+    const fromStatus = task.status;
+
+    let autoRecordedReceipt = false;
+    let receiptFallbackWarning: string | null = null;
+
+    if (input.mode === "publish" && phoneResult.state === "published" && phoneResult.permalink) {
+      try {
+        const normalizedUrl = normalizePostUrl(phoneResult.permalink);
+        const account = await accountIdentity(tx, task.accountId);
+        assertReceiptAccount(account.platform, account.handle, normalizedUrl);
+        await tx.insert(receiptTable).values({
+          taskId: task.id,
+          accountId: task.accountId,
+          postId: phoneResult.instaHubTaskId || null,
+          postUrl: normalizedUrl,
+          dedupKey: normalizedUrl,
+          actualAt: now,
+          operatorId: actor.userId,
+          reason: "经 instaHub 手机直发并自动核验回填原帖链接",
+        });
+        autoRecordedReceipt = true;
+      } catch (err) {
+        if (isDomainError(err)) {
+          receiptFallbackWarning = `手机端已完成发送（返回链接 ${phoneResult.permalink}），但自动登记回执未通过账号核验（${err.message}），已转入待对账供你核对确认。`;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (autoRecordedReceipt) {
+      if (task.status === "pending_manual") {
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "start_manual",
+          actor,
+          reason: "启动 instaHub 真机发布",
+        });
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "reconcile_published",
+          evidence: { verifiedReceipt: true },
+          actor,
+          reason: `instaHub 手机直发成功：${phoneResult.permalink}`,
+        });
+      } else if (task.status === "pending") {
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "dispatch",
+          evidence: { precheckPassed: true },
+          actor,
+          reason: "启动 instaHub 真机发布",
+        });
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "api_succeeded",
+          evidence: { verifiedReceipt: true },
+          actor,
+          reason: `instaHub 手机直发成功：${phoneResult.permalink}`,
+        });
+      } else if (task.status === "reconciling") {
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "reconcile_published",
+          evidence: { verifiedReceipt: true },
+          actor,
+          reason: `instaHub 手机直发成功：${phoneResult.permalink}`,
+        });
+      }
+      notice = `真机已完成发布，并自动登记了原帖回执（${phoneResult.permalink}）。`;
+    } else {
+      const reason =
+        input.mode === "dry_run_stay"
+          ? "已通过 instaHub 将锁定素材、文案与推广短链推送到手机发布确认页（--stay）"
+          : (receiptFallbackWarning ??
+            `instaHub 手机已点击发布（状态：${phoneResult.state}${phoneResult.detail ? `，${phoneResult.detail}` : ""}），待人工核对原帖链接`);
+
+      if (task.status === "pending_manual") {
+        await applyTaskEvent(tx, { taskId, event: "start_manual", actor, reason });
+      } else if (task.status === "pending") {
+        await applyTaskEvent(tx, {
+          taskId,
+          event: "dispatch",
+          evidence: { precheckPassed: true },
+          actor,
+          reason: "启动 instaHub 手机推送",
+        });
+        await applyTaskEvent(tx, { taskId, event: "api_unknown", actor, reason });
+      } else if (task.status === "reconciling") {
+        await applyTaskEvent(tx, { taskId, event: "reconcile_unknown", actor, reason });
+      }
+
+      notice =
+        receiptFallbackWarning ??
+        (input.mode === "dry_run_stay"
+          ? "已在手机上打开应用并自动填好素材、文案、标签与专属推广短链，停留在最终发布确认页。请在手机上核对后点击发布，再到本页登记原帖链接。"
+          : "手机端已点击发布并提交上传（平台尚未同步公开原帖链接），请稍后到平台确认发布成功并在本页登记原帖链接。");
+    }
+
+    const finalState =
+      phoneResult.state === "published" || phoneResult.state === "submitted" ? phoneResult.state : "dry_run";
+    await writeAudit(tx, {
+      actor,
+      objectType: "publish_task",
+      objectId: task.id,
+      action: "task.phone_publish",
+      fromStatus,
+      toStatus: autoRecordedReceipt ? "succeeded" : "reconciling",
+      requestId: input.requestId,
+      reason: phoneResult.detail,
+      metadata: {
+        mode: input.mode,
+        phoneState: finalState,
+        instaHubTaskId: phoneResult.instaHubTaskId,
+        permalink: phoneResult.permalink,
+        screenshotPath: phoneResult.screenshotPath,
+        notice,
+      },
+    });
+  });
+
+  const finalState =
+    phoneResult.state === "published" || phoneResult.state === "submitted" ? phoneResult.state : "dry_run";
+  return {
+    ...(await getPublishTask(db, actor, taskId)),
+    notice,
+    phoneState: finalState,
+    instaHubTaskId: phoneResult.instaHubTaskId,
+    permalink: phoneResult.permalink,
+    screenshotPath: phoneResult.screenshotPath,
+  };
 }

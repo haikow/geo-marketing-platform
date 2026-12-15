@@ -41,16 +41,21 @@ export async function GET(request: Request) {
         path: "/api/v1/contents/{id}",
         description: "稿件详情：当前版本全文、版本历史、选题来源与创作想法",
       },
-      { method: "POST", path: "/api/v1/generations/topics", description: "请求 AI 推荐选题（带 requestId）" },
+      {
+        method: "POST",
+        path: "/api/v1/generations/topics",
+        description: "请求 Hydrogen / AI 推荐选题（支持图文或短视频形态，带 requestId）",
+      },
       {
         method: "POST",
         path: "/api/v1/generations/drafts",
-        description: "选定选题并生成英文稿（带 requestId）",
+        description: "选定选题并生成英文图文稿或 9:16 短视频分镜稿（可选顺带用授权图合成 MP4，带 requestId）",
       },
       {
         method: "POST",
         path: "/api/v1/generations/idea-drafts",
-        description: "按一句创作想法直接生成英文稿（带 requestId）；成稿是“待确认”的 AI 稿",
+        description:
+          "按一句创作想法直接生成英文图文稿或 9:16 短视频分镜稿（可选顺带用授权图合成 MP4，带 requestId）；成稿是“待确认”的 AI 稿",
       },
       {
         method: "POST",
@@ -60,10 +65,45 @@ export async function GET(request: Request) {
       {
         method: "POST",
         path: "/api/v1/generations/{id}/adopt",
-        description: "采用一份已生成完成的候选：新建待确认版本接替当前版本，保留已选图片",
+        description: "采用一份已生成完成的候选：新建待确认版本接替当前版本，保留已选素材",
       },
       { method: "GET", path: "/api/v1/generations/{id}", description: "生成任务的进度与结果" },
       { method: "POST", path: "/api/v1/generations/{id}/retry", description: "重试失败的生成任务" },
+      {
+        method: "POST",
+        path: "/api/v1/generations/viral-breakdowns",
+        description:
+          "用 Hydrogen 多模态观看爆款视频/图片并拆解文案结构，结合当前产品事实生成我方改编建议与 3 个原创切入角度（带 requestId）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/generations/viral-comment-insights",
+        description:
+          "按运营指令让 Hydrogen 阅读爆款帖子的已同步真实评论，结合我方产品事实提炼核心结论、痛点顾虑、购买信号与 3 个评论衍生原创选题（带 requestId）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/generations/content-advices",
+        description:
+          "用 Hydrogen 结合已选图片/视频、产品事实与目标版位诊断本人当前稿件，给出优化建议与可一键采用的润色文案/分镜（带 requestId）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/generations/content-advices/adopt",
+        description: "一键采用当前版本上的 Hydrogen 润色文案与分镜，新建待确认版本接替当前版本",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/generations/asset-drafts",
+        description:
+          "用 Hydrogen 观看本人已选的授权视频或图片素材，自动撰写配套英文文案与 9:16 分镜脚本（支持直接新建稿件或生成现有稿件候选，带 requestId）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/generations/synthesize-video",
+        description:
+          "根据稿件分镜脚本与已选授权产品图片一键合成 9:16（1080×1920）H.264 短视频入库并挂载新待确认版本，严格继承最短授权有效期（带 requestId）",
+      },
       {
         method: "GET",
         path: "/api/v1/geo/evidence?scope=seo|geo[&id=]",
@@ -195,20 +235,39 @@ export async function GET(request: Request) {
       },
       {
         method: "POST",
+        path: "/api/v1/tasks/{id}/phone-publish",
+        description:
+          "通过本机 instaHub 驱动已连接的 USB 手机发送已获人工确认的发布任务（带 requestId；mode=dry_run_stay 推到手机停在确认页，mode=publish 一键直发并按真实 permalink 自动回填回执；需要 publish:confirm 范围）",
+      },
+      {
+        method: "POST",
         path: "/api/v1/tokens",
         description: "为自己的 AI 客户端签发令牌（只能用登录会话调用）",
       },
       { method: "DELETE", path: "/api/v1/tokens/{id}", description: "撤销令牌（只能用登录会话调用）" },
       {
         method: "GET",
-        path: "/api/v1/viral/posts?scope=hot|video|all|archived&type=&q=&limit=&cursor=",
+        path: "/api/v1/viral/posts?scope=hot|video|all|archived&platform=&type=&hasComments=&q=&limit=&cursor=",
         description:
-          "爆款库：采集工具导入的帖子、可查看的图片和视频、我的拆解，以及各范围的计数。全公司共享，人人可看；帖子只作参考，不是可以发布的授权素材",
+          "爆款库：采集工具导入的帖子、可查看的图片和视频、高赞与强相关精选评论、我的拆解及各范围计数。全公司共享，人人可看；帖子只作参考，不是可以发布的授权素材",
       },
       {
         method: "GET",
         path: "/api/v1/viral/posts/{id}",
-        description: "一条爆款帖子的详情：文案、互动数、媒体和我的拆解",
+        description:
+          "一条爆款帖子的详情：文案、互动数、媒体、手机一键直达原帖采评指引（phoneDirect）、高赞与强相关精选评论（featuredComments / comments）、我的评论洞察（commentInsight）和我的拆解",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/viral/posts/{id}/comments/collect",
+        description:
+          "页面点一下直接通过本机 instaHub 驱动已连接 USB 手机打开该条爆款原帖、自动展开并下滑评论区、执行回传并同步入库（带 requestId；需要 viral:write 范围）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/viral/posts/{id}/comments/sync",
+        description:
+          "只读同步单条爆款帖子在采集工具（instaHub）导出目录里回传的最新真实评论（带 requestId；需要 viral:write 范围）",
       },
       {
         method: "PUT",
@@ -217,9 +276,9 @@ export async function GET(request: Request) {
       },
       {
         method: "GET",
-        path: "/api/v1/viral/posts/{id}/idea-seed",
+        path: "/api/v1/viral/posts/{id}/idea-seed?angleIndex=&insightIdeaIndex=&commentId=&format=",
         description:
-          "把一条爆款帖子整理成一句创作想法，可以直接交给 generations/idea-drafts；成稿是“待确认”的 AI 稿",
+          "把一条爆款帖子（含本人/Hydrogen 拆解、指定推荐切入角度、评论区洞察衍生选题或某条真实用户痛点评论）整理成创作想法与推荐形态，可直接交给 generations/idea-drafts；成稿是“待确认”的 AI 稿",
       },
       {
         method: "POST",
@@ -349,6 +408,72 @@ export async function GET(request: Request) {
         path: "/api/v1/promotion/external-metrics",
         description:
           "登记或同步外部只读指标（Meta Ads 币种花费、社媒原生指标、App 内业务成功事件；带 requestId）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/viral/ingest-url",
+        description:
+          "粘贴单帖链接秒抓无水印原片/图片与真实评论树入库，并自动沉淀作者进达人候选池（带 requestId；viral:write）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/viral/funnel",
+        description:
+          "渠道与采集词入池转化漏斗统计（低粉爆款入池率、转化钩子命中率与零产出低效词淘汰预警；viral:read）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/creators/{id}/triage",
+        description:
+          "达人审核台一秒分流（approve 认领并保存破冰草稿 / decline 记录结构化拒因 / defer 待定；带 requestId；viral:write）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/asset-clips?role=&q=&limit=",
+        description: "查询单镜头授权切片素材库（content:read）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/asset-clips",
+        description: "登记一段 2~8 秒单镜头授权实拍切片（带 requestId；content:write）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/asset-clips/auto-slice",
+        description:
+          "用本机 FFmpeg 画面切分自动将一段已上传的长实拍视频拆成多条单镜头切片入库（带 requestId；content:write）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/shooting-orders?status=&viralPostId=&limit=&cursor=",
+        description: "本人的剪同款拍摄单列表（content:read）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/shooting-orders",
+        description:
+          "从爆款视频（或空白立项）自动按秒级节奏拆出分镜拍摄单、道具清单与相似切片推荐（带 requestId；content:write）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/shooting-orders/{id}",
+        description: "单张拍摄单详情（含原片区间循环信息、各镜头绑定状态与相似切片推荐；content:read）",
+      },
+      {
+        method: "PATCH",
+        path: "/api/v1/shooting-orders/{id}/shots/{shotId}",
+        description: "修改单个分镜拍法/字幕，或绑定切片库镜头 / 手机扫码上传的实拍素材（content:write）",
+      },
+      {
+        method: "POST",
+        path: "/api/v1/shooting-orders/{id}/synthesize",
+        description:
+          "本机 FFmpeg 零 Token 一键合成双版成片（1:1 原款节奏复刻版 + Remix 混剪变体版），严格继承最短授权有效期（带 requestId；content:write）",
+      },
+      {
+        method: "GET",
+        path: "/api/v1/shooting-orders/{id}/jianying-draft",
+        description: "导出标准剪映 / CapCut 桌面版草稿 JSON 包（content:read）",
       },
     ],
     // 推广链路上的三个动作由访客触发，不走鉴权，所以单独列出，也不做成 bot 工具。

@@ -4,6 +4,7 @@ import { type Actor, type Core, getCore, isDomainError } from "@geo-platform/cor
 import {
   acceptTopicInput,
   addCreatorInput,
+  adoptContentAdviceInput,
   adoptIdeaCandidateInput,
   bindPromotionInput,
   confirmPublishBatchInput,
@@ -22,19 +23,25 @@ import {
   operateTaskInput,
   previewStoreReportsCsvInput,
   promotionOverviewQuery,
+  publishTaskOnPhoneInput,
   recheckGeoInput,
   recheckSeoInput,
   registerGeoBaselineInput,
   registerSeoBaselineInput,
+  requestAssetDraftInput,
+  requestContentAdviceInput,
   requestIdeaCandidateInput,
   requestIdeaDraftInput,
   requestTopicGenerationInput,
+  requestViralBreakdownInput,
+  requestViralCommentInsightInput,
   rescheduleTaskInput,
   SCOPE_LABELS,
   saveDraftInput,
   saveEvidenceNoteInput,
   saveExternalMetricInput,
   saveStoreReportInput,
+  synthesizeVideoInput,
   updateCreatorInput,
   updateMasterLinkTargetsInput,
   updatePromotionPlatformInput,
@@ -43,6 +50,8 @@ import {
   viralArchiveInput,
   viralBreakdownInput,
   viralImportInput,
+  viralPostCommentSyncInput,
+  viralPostPhoneCollectInput,
 } from "@geo-platform/shared";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -276,6 +285,72 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
       inputSchema: jobIdInput,
     },
     async ({ jobId }) => tool(() => core.generation.retryJob(actor, jobId)),
+  );
+
+  server.registerTool(
+    "request_viral_breakdown",
+    {
+      title: "Hydrogen 多模态拆解爆款视频与文案",
+      description:
+        "调用 Hydrogen 多模态模型查看爆款帖子的视频/图片、原文案与互动数据（带 requestId 幂等，占 1 次当日配额），输出开头钩子、内容结构、节奏、画面、配乐、可用之处、我方改编建议与 3 个原创切入角度，并自动保存到本人的拆解记录。用 get_generation_job 查询完成状态。",
+      inputSchema: requestViralBreakdownInput.shape,
+    },
+    async (input) => tool(() => core.generation.requestViralBreakdown(actor, input)),
+  );
+
+  server.registerTool(
+    "request_viral_comment_insight",
+    {
+      title: "按运营指令让 Hydrogen 深度洞察爆款评论区",
+      description:
+        "调用 Hydrogen 阅读一条爆款帖子的已同步真实评论，并按运营下达的具体指令（instruction）结合我方生效产品事实提炼核心结论、真实痛点/顾虑、求购问价信号与 3 个评论衍生原创选题（带 requestId 幂等，占 1 次当日配额）。若该帖尚未回传评论，请先在手机采评回传后调用 sync_viral_post_comments。",
+      inputSchema: requestViralCommentInsightInput.shape,
+    },
+    async (input) => tool(() => core.generation.requestViralCommentInsight(actor, input)),
+  );
+
+  server.registerTool(
+    "request_content_advice",
+    {
+      title: "Hydrogen 诊断稿件并生成润色建议",
+      description:
+        "调用 Hydrogen 结合已选图片/视频素材、目标发布版位与生效产品事实诊断本人的一篇稿件（带 requestId 幂等），给出亮点、改进建议、事实合规检查与备选英文润色版本。完成后可调用 adopt_content_advice 一键采用。",
+      inputSchema: requestContentAdviceInput.shape,
+    },
+    async (input) => tool(() => core.generation.requestContentAdvice(actor, input)),
+  );
+
+  server.registerTool(
+    "adopt_content_advice",
+    {
+      title: "采用 Hydrogen 润色建议",
+      description:
+        "将当前版本上的 Hydrogen 润色标题、正文、标签与可选短视频分镜采用为新的“待确认”版本（保留已选素材）。",
+      inputSchema: adoptContentAdviceInput.shape,
+    },
+    async (input) => tool(() => core.generation.adoptContentAdvice(actor, input)),
+  );
+
+  server.registerTool(
+    "request_asset_draft",
+    {
+      title: "Hydrogen 识别授权视频/图片写稿",
+      description:
+        "让 Hydrogen 直接查看已选授权视频或图片素材并生成配套英文文案与短视频分镜（带 requestId 幂等）。省略 contentId 时直接新建一篇待确认 AI 稿；传入 contentId 时作为该稿件的候选生成，确认后调用 adopt_idea_candidate 采用。",
+      inputSchema: requestAssetDraftInput.shape,
+    },
+    async (input) => tool(() => core.generation.requestAssetDraft(actor, input)),
+  );
+
+  server.registerTool(
+    "synthesize_content_video",
+    {
+      title: "基于分镜与授权图片合成 9:16 短视频",
+      description:
+        "基于稿件当前分镜脚本与已获授权的产品图片，通过本机 FFmpeg 一键合成 1080x1920 竖屏推广短视频 MP4（带 requestId 幂等），自动继承最短许可有效期入库，并挂入新建立的“待确认”版本。",
+      inputSchema: synthesizeVideoInput.shape,
+    },
+    async (input) => tool(() => core.generation.synthesizeVideo(actor, input)),
   );
 
   server.registerTool(
@@ -703,6 +778,20 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     async ({ taskId, correction }) => tool(() => core.publishing.correctReceipt(actor, taskId, correction)),
   );
 
+  server.registerTool(
+    "publish_task_on_phone",
+    {
+      title: "通过 instaHub 推送手机确认页或真机发帖",
+      description:
+        "将已通过人工确认且审批通过（approved）的本人发布任务（Instagram / X / YouTube）经本机 instaHub 推送到已连接 USB 手机（带 requestId 幂等，要求令牌含 publish:confirm 范围，默认 bot 令牌不可调用）。mode 为 dry_run_stay（默认）时推到手机填好素材、文案与专属 ?src= 短链并停在确认页；mode 为 publish 时直接在手机点发布并自动按真实 permalink 回填回执。",
+      inputSchema: {
+        taskId: z.uuid().describe("已确认的发布任务 ID"),
+        ...publishTaskOnPhoneInput.shape,
+      },
+    },
+    async ({ taskId, ...input }) => tool(() => core.publishing.publishOnPhone(actor, taskId, input)),
+  );
+
   // ───── 爆款库与达人库：帖子是别人发布的内容，只作参考；建联只记录员工实际做过的事 ─────
 
   server.registerTool(
@@ -727,7 +816,7 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     {
       title: "爆款帖子详情",
       description:
-        "读取一条爆款帖子的详情：完整文案、互动数、来源标签、图片和视频地址、我的拆解。媒体地址要在登录状态下才能打开。",
+        "读取一条爆款帖子的详情：完整文案、互动数、来源标签、高赞与强相关精选评论（featuredComments / comments）、图片和视频地址、我的拆解。媒体地址要在登录状态下才能打开。",
       inputSchema: { postId: z.uuid().describe("爆款帖子的 ID") },
     },
     async ({ postId }) => tool(() => core.viral.getPost(actor, postId)),
@@ -749,10 +838,63 @@ export function createMcpServer(actor: Actor, core: Core = getCore()): McpServer
     {
       title: "参考爆款生成创作想法",
       description:
-        "把一条爆款帖子整理成不超过 300 字的一句创作想法，可以直接作为 request_idea_draft 的 idea。它只是题材：成稿是“待确认”的 AI 稿，要由员工确认后才会发布；写出来的必须是我们自己的原创内容，不要照搬原文。",
-      inputSchema: { postId: z.uuid().describe("爆款帖子的 ID") },
+        "把一条爆款帖子（可选指定切入角度 angleIndex、评论洞察衍生选题 insightIdeaIndex、具体评论 commentId 或创作形态 format）整理成一句创作想法与推荐形态，可以直接作为 request_idea_draft 的入参。它只是题材：成稿是“待确认”的 AI 稿，要由员工确认后才会发布；写出来的必须是我们自己的原创内容，不要照搬原文。",
+      inputSchema: {
+        postId: z.uuid().describe("爆款帖子的 ID"),
+        angleIndex: z.number().int().min(0).optional().describe("可选：推荐原创切入角度的序号（从 0 开始）"),
+        insightIdeaIndex: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("可选：评论区洞察衍生选题的序号（从 0 开始）"),
+        commentId: z.uuid().optional().describe("可选：指定回应的那条真实评论 ID"),
+        format: z
+          .enum(["image_post", "short_video"])
+          .optional()
+          .describe("可选：期望创作形态（image_post 图文帖 / short_video 短视频）"),
+      },
     },
-    async ({ postId }) => tool(() => core.viral.getIdeaSeed(actor, postId)),
+    async ({ postId, angleIndex, insightIdeaIndex, commentId, format }) => {
+      const hasOptions =
+        angleIndex !== undefined ||
+        insightIdeaIndex !== undefined ||
+        commentId !== undefined ||
+        format !== undefined;
+      return tool(() =>
+        hasOptions
+          ? core.viral.getIdeaSeed(actor, postId, { angleIndex, insightIdeaIndex, commentId, format })
+          : core.viral.getIdeaSeed(actor, postId),
+      );
+    },
+  );
+
+  server.registerTool(
+    "sync_viral_post_comments",
+    {
+      title: "只读同步单条爆款帖子的已回传评论",
+      description:
+        "从服务器已配置的 instaHub 导出目录（out/comments.jsonl）只读同步这一条帖子的最新真实评论入库（带 requestId 幂等，需要 viral:write 范围）。",
+      inputSchema: {
+        postId: z.uuid().describe("爆款帖子的 ID"),
+        requestId: viralPostCommentSyncInput.shape.requestId.describe("幂等键（UUID）"),
+      },
+    },
+    async ({ postId, requestId }) => tool(() => core.viral.syncPostComments(actor, postId, { requestId })),
+  );
+
+  server.registerTool(
+    "collect_viral_post_comments",
+    {
+      title: "一键驱动 USB 采集手机打开原帖采集评论并入库",
+      description:
+        "调用本机已配置的 instaHub 驱动 USB 连接手机在对应平台直接打开该条爆款原帖、自动展开并下滑评论区、执行 sync + export 回传并把真实评论同步入库（带 requestId 幂等，需要 viral:write 范围）。完成后可直接调用 request_viral_comment_insight 让 Hydrogen 分析评论。",
+      inputSchema: {
+        postId: z.uuid().describe("爆款帖子的 ID"),
+        ...viralPostPhoneCollectInput.shape,
+      },
+    },
+    async ({ postId, ...input }) => tool(() => core.viral.collectPostCommentsOnPhone(actor, postId, input)),
   );
 
   server.registerTool(

@@ -72,23 +72,40 @@ export const authConfigSchema = z.object({
 export type AuthConfig = z.output<typeof authConfigSchema>;
 
 export const llmConfigSchema = z.object({
-  LLM_BASE_URL: z.url().default("http://127.0.0.1:11434/v1"),
-  LLM_API_KEY: z.string().default("ollama"),
-  LLM_MODEL: z.string().default("qwen3.8:27b-mlx"),
   /**
-   * 一次模型调用的最长等待时间。默认的本地 27B 模型在 24GB 的机器上每秒只出一两个词，
-   * 一篇成稿要好几分钟。换成更快的模型后可以在“模型接入”里调小。
+   * 默认使用内置 Hydrogen 直连通道（hydrogen://local，调用本机 agy，支持视频与图片多模态拆解）；
+   * 也支持任何 http(s):// 开头的 OpenAI 兼容接口地址。
    */
-  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
-  /** 单次输出长度上限（PRD 5.1） */
-  LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(1_024),
+  LLM_BASE_URL: z
+    .string()
+    .trim()
+    .default("hydrogen://local")
+    .refine(
+      (value) =>
+        value.toLowerCase() === "hydrogen://local" ||
+        (() => {
+          try {
+            return ["http:", "https:"].includes(new URL(value).protocol);
+          } catch {
+            return false;
+          }
+        })(),
+      "必须是 hydrogen://local 或合法的 http(s) URL",
+    ),
+  LLM_API_KEY: z.string().default("hydrogen"),
+  LLM_MODEL: z.string().default("gemini-4-hydrogen-medium"),
+  /**
+   * 一次模型调用的最长等待时间。Hydrogen 多模态看视频拆解与长分镜生成默认留 3 分钟。
+   */
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
+  /** 单次输出长度上限（覆盖分镜脚本、多维拆解与润色诊断的完整 JSON） */
+  LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(4_096),
   /** 每人每日 AI 请求上限（PRD 5.1） */
-  AI_DAILY_LIMIT_PER_OWNER: z.coerce.number().int().min(0).default(20),
+  AI_DAILY_LIMIT_PER_OWNER: z.coerce.number().int().min(0).default(50),
   /**
-   * 推理强度。none 关闭思考：实测本地模型开启思考后单个请求要几分钟以上，交互式生成默认关闭。
-   * default 表示请求里不带这个参数，留给接口自己决定。
+   * 推理强度。Hydrogen 默认不额外覆盖（default）；OpenAI 兼容接口可按需选择 none/low/medium/high。
    */
-  LLM_REASONING_EFFORT: z.enum(["none", "low", "medium", "high", "default"]).default("none"),
+  LLM_REASONING_EFFORT: z.enum(["none", "low", "medium", "high", "default"]).default("default"),
 });
 export type LlmConfig = z.output<typeof llmConfigSchema>;
 

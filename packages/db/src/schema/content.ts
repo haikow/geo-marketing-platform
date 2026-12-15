@@ -1,12 +1,15 @@
 // 稿件、版本、AI 选题与生成任务（PRD MVP-04/05/06/07）。
 
 import {
+  type ContentAdviceOutput,
+  type ContentFormat,
   type ContentHint,
   candidateStatuses,
   contentDisplayStatuses,
   generationStatuses,
   generationTypes,
   sourceTypes,
+  type VideoScript,
   versionStatuses,
 } from "@geo-platform/shared";
 import { sql } from "drizzle-orm";
@@ -95,6 +98,14 @@ export const contentVersionTable = pgTable(
     factRefs: jsonb("fact_refs").$type<Array<{ fact: string; usedAs: string }>>().notNull().default([]),
     /** 模型自述需要人工核验的内容 */
     toVerify: jsonb("to_verify").$type<string[]>().notNull().default([]),
+    /** 内容形态：image_post 图文帖 / short_video 带分镜脚本的短视频 */
+    contentFormat: text("content_format").$type<ContentFormat>().notNull().default("image_post"),
+    /** 短视频分镜脚本（前 3 秒钩子、逐镜运镜与英文花字/口播、配乐节奏与结尾引导） */
+    videoScript: jsonb("video_script").$type<VideoScript | null>(),
+    /** Hydrogen 针对本版本的诊断优化建议与备选润色文案 */
+    aiAdvice: jsonb("ai_advice").$type<
+      (ContentAdviceOutput & { model: string; analyzedAt: string }) | null
+    >(),
     generationJobId: uuid("generation_job_id"),
     /** 草稿的乐观并发计数：每次保存加一，保存时必须带上读取时的值 */
     revision: integer("revision").notNull().default(0),

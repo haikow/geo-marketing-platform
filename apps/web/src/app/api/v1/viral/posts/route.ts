@@ -4,5 +4,12 @@ import { apiRoute, queryInput } from "@/lib/server/http";
 
 export const GET = apiRoute({
   handler: async ({ actor, request }) =>
-    getCore().viral.listPosts(actor, queryInput(new URL(request.url).searchParams, ["limit", "cursor"])),
+    getCore().viral.listPosts(
+      actor,
+      queryInput(
+        new URL(request.url).searchParams,
+        ["limit", "cursor"],
+        ["hasComments", "lowFollowerViral", "hasCommerceCta"],
+      ),
+    ),
 });

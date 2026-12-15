@@ -75,11 +75,34 @@ export const candidateStatuses = ["proposed", "accepted", "rejected", "ignored"]
 export type CandidateStatus = (typeof candidateStatuses)[number];
 export const candidateStatusSchema = z.enum(candidateStatuses);
 
+/** 内容创作形态：图文帖或带分镜脚本的竖屏短视频。 */
+export const contentFormats = ["image_post", "short_video"] as const;
+export type ContentFormat = (typeof contentFormats)[number];
+export const contentFormatSchema = z.enum(contentFormats);
+export const CONTENT_FORMAT_LABELS: Record<ContentFormat, string> = {
+  image_post: "图文帖",
+  short_video: "短视频（文案 + 分镜）",
+};
+
 /**
  * 生成任务类型。单篇失败可重试，复用业务请求并新增尝试。
- * idea_draft：按员工的创作想法直接成稿；idea_candidate：修改想法后只生成候选供预览，不新建稿件。
+ * - idea_draft：按员工的创作想法直接成稿；
+ * - idea_candidate：修改想法后只生成候选供预览，不新建稿件；
+ * - viral_breakdown：用 Hydrogen 多模态拆解爆款视频与文案并给出改编建议；
+ * - viral_comment_insight：按运营下达的指令让 Hydrogen 深度分析该帖已回传评论区的用户痛点、求购信号与反击选题；
+ * - content_advice：用 Hydrogen 诊断当前稿件（结合素材与版位）给出改稿建议与润色稿；
+ * - asset_draft：用 Hydrogen 识别已选授权视频/图片素材直接生成候选或新稿。
  */
-export const generationTypes = ["topic", "draft", "idea_draft", "idea_candidate"] as const;
+export const generationTypes = [
+  "topic",
+  "draft",
+  "idea_draft",
+  "idea_candidate",
+  "viral_breakdown",
+  "viral_comment_insight",
+  "content_advice",
+  "asset_draft",
+] as const;
 export type GenerationType = (typeof generationTypes)[number];
 export const generationTypeSchema = z.enum(generationTypes);
 

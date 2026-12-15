@@ -27,8 +27,9 @@ const NAVIGATION = [
   { href: "/", label: "内容列表", prefixes: ["/", "/contents"] },
   { href: "/tasks", label: "发布任务及回执", prefixes: ["/tasks"] },
   { href: "/geo", label: "GEO 监测优化", prefixes: ["/geo"] },
-  // 爆款库和达人库是全公司共享的参考资料，所有员工都能看。
+  // 爆款库、拍摄单与达人库覆盖“爆款挖掘 → 秒级拆镜混剪 → 达人审核外联”全链路。
   { href: "/viral", label: "爆款库", prefixes: ["/viral"] },
+  { href: "/shooting", label: "拍摄单 / 剪同款", prefixes: ["/shooting"] },
   { href: "/creators", label: "达人库", prefixes: ["/creators"] },
 ] as const;
 

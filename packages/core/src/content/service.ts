@@ -14,7 +14,9 @@ import {
 } from "@geo-platform/db";
 import {
   businessDayRange,
+  type ContentAdviceOutput,
   type ContentDisplayStatus,
+  type ContentFormat,
   type ContentHint,
   type ContentTab,
   DomainError,
@@ -26,6 +28,7 @@ import {
   saveDraftInput,
   type TaskStatus,
   type VersionStatus,
+  type VideoScript,
 } from "@geo-platform/shared";
 import { and, asc, desc, eq, inArray, lt, ne, type SQLWrapper, sql } from "drizzle-orm";
 import type { Actor } from "../actor.ts";
@@ -59,6 +62,9 @@ export interface ContentVersionView {
   hashtags: string[];
   factRefs: { fact: string; usedAs: string }[];
   toVerify: string[];
+  contentFormat: ContentFormat;
+  videoScript: VideoScript | null;
+  aiAdvice: (ContentAdviceOutput & { model: string; analyzedAt: string }) | null;
   assets: ContentAssetView[];
   createdBy: string;
   createdAt: Date;
@@ -243,12 +249,17 @@ export async function saveDraft(db: Db, actor: Actor, raw: unknown): Promise<Con
 
     const now = new Date();
     await assertAssetsUsable(tx, actor, input.assetIds, now);
+    const nextVideoScript = input.videoScript === undefined ? current.videoScript : input.videoScript;
+    const nextContentFormat: ContentFormat =
+      input.contentFormat ?? (nextVideoScript ? "short_video" : current.contentFormat);
     const fields = {
       topic: input.topic,
       title: input.title,
       body: input.body,
       // 不传 hashtags 表示保持原有标签。
-      ...(input.hashtags ? { hashtags: input.hashtags } : {}),
+      ...(input.hashtags ? { hashtags: input.hashtags } : { hashtags: current.hashtags }),
+      contentFormat: nextContentFormat,
+      videoScript: nextVideoScript,
     };
 
     if (current.status === "draft") {
@@ -290,6 +301,8 @@ export async function saveDraft(db: Db, actor: Actor, raw: unknown): Promise<Con
           versionNo: current.versionNo + 1,
           status: nextStatus,
           sourceType: content.sourceType,
+          factRefs: current.factRefs,
+          toVerify: current.toVerify,
           createdBy: actor.userId,
           ...fields,
         })
@@ -364,6 +377,8 @@ async function createDraft(db: Db, actor: Actor, input: SaveDraftInput): Promise
         title: input.title,
         body: input.body,
         hashtags: input.hashtags ?? [],
+        contentFormat: input.contentFormat ?? (input.videoScript ? "short_video" : "image_post"),
+        videoScript: input.videoScript ?? null,
       });
       await replaceAssets(tx, versionId, input.assetIds);
       await refreshContentDisplay(tx, contentId);
@@ -767,6 +782,9 @@ export async function getContentDetail(db: Db, actor: Actor, contentId: string):
           hashtags: currentRow.hashtags,
           factRefs: currentRow.factRefs,
           toVerify: currentRow.toVerify,
+          contentFormat: currentRow.contentFormat,
+          videoScript: currentRow.videoScript ?? null,
+          aiAdvice: currentRow.aiAdvice ?? null,
           assets,
           createdBy: currentRow.createdBy,
           createdAt: currentRow.createdAt,

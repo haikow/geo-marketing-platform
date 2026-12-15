@@ -4,12 +4,18 @@
 // 按任务状态给出办理入口：开始办理、改期 / 切换方式、取消、复制锁定正文、查看素材、登记对账、更正回执。
 // 每个按钮能不能点由任务当前状态决定，最终以服务端的状态机为准：不符合规则的动作会被拒绝并把原因显示出来。
 
-import type { ChannelAccountView, OperateTaskResult, PublishTaskView } from "@geo-platform/core";
+import type {
+  ChannelAccountView,
+  OperateTaskResult,
+  PhonePublishTaskResult,
+  PublishTaskView,
+} from "@geo-platform/core";
 import {
   APPROVAL_STATUS_LABELS,
   CHANNEL_PLATFORMS,
   IOS_FALLBACK_MODE_LABELS,
   isVideoMimeType,
+  type PhonePublishMode,
   PROMOTION_ENTRY_LABELS,
   PROMOTION_MODE_LABELS,
   type PromotionEntryType,
@@ -23,7 +29,7 @@ import {
 } from "@geo-platform/shared";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppDialog } from "@/components/app/app-dialog";
 import { cellClassName, DataTable } from "@/components/app/data-table";
@@ -39,6 +45,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, errorMessage, type Jsonified } from "@/lib/api-client";
 import { formatDate, formatStamp } from "@/lib/format";
 import { promotionHref, taskHref } from "@/lib/links";
+import { useRequestKey } from "@/lib/request-key";
 import { toDateTimeLocal } from "@/lib/schedule-time";
 import { takeTaskHint } from "@/lib/task-hint";
 
@@ -50,6 +57,7 @@ type DialogKind =
   | "cancel"
   | "approve"
   | "reject_approval"
+  | "phone_publish"
   | "reschedule"
   | "reconcile"
   | "correct"
@@ -68,14 +76,22 @@ interface TaskDetailProps {
 
 export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
   const router = useRouter();
+  const requestKey = useRequestKey();
+  const phoneEpochRef = useRef(0);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [pending, setPending] = useState(false);
+  const [phonePendingMode, setPhonePendingMode] = useState<PhonePublishMode | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [approvalNote, setApprovalNote] = useState("已核验目标账号、文案、素材许可与专属推广短链");
 
   const isStory = task.placement === "story" || task.storySemiAuto;
+  const canPhonePublish =
+    !isStory &&
+    task.approvalStatus === "approved" &&
+    (task.status === "pending_manual" || task.status === "pending" || task.status === "reconciling") &&
+    ["instagram", "x", "youtube"].includes(task.account.platform.toLowerCase());
   const needsApproval =
     task.approvalStatus !== "approved" && !["succeeded", "cancelled", "superseded"].includes(task.status);
 
@@ -123,6 +139,38 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
       return false;
     } finally {
       setPending(false);
+    }
+  }
+
+  async function runPhonePublish(mode: PhonePublishMode) {
+    if (pending) return;
+    setPending(true);
+    setPhonePendingMode(mode);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const requestId = requestKey({ taskId: task.id, mode, epoch: phoneEpochRef.current });
+      const result = await api<Jsonified<PhonePublishTaskResult>>(`/api/v1/tasks/${task.id}/phone-publish`, {
+        method: "POST",
+        body: JSON.stringify({ requestId, mode }),
+      });
+      phoneEpochRef.current += 1;
+      if (result.notice) setNotice(result.notice);
+      toast.success(
+        result.status === "succeeded"
+          ? "真机已完成发布并自动回填原帖回执"
+          : mode === "dry_run_stay"
+            ? "已推送到手机发布确认页，请在手机上查看"
+            : "手机端已触发发布，请核对回执状态",
+      );
+      setDialog(null);
+      router.refresh();
+    } catch (error) {
+      if (dialog) setActionError(errorMessage(error));
+      else toast.error(errorMessage(error));
+    } finally {
+      setPending(false);
+      setPhonePendingMode(null);
     }
   }
 
@@ -369,6 +417,42 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
                 发布后在「登记对账结果」填写 Story 链接；若已过 24 小时归档，可留空链接并填写 Story ID
                 与归档核验说明。
               </p>
+            </div>
+          ) : null}
+          {canPhonePublish ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border border-[#C9DCF6] bg-[#F3F8FF] p-3.5 text-xs">
+              <div>
+                <p className="text-sm font-bold text-[#14396B]">instaHub 手机推送发帖（USB 已连接手机）</p>
+                <p className="mt-0.5 leading-relaxed text-[#385479]">
+                  自动将下方锁定的授权
+                  {task.version.assets.some((a) => a.kind === "video") ? "短视频" : "图片"}
+                  、英文正文、话题标签
+                  {task.promotion?.derivedUrl ? "与本平台专属 ?src= 推广短链" : ""}
+                  推送到手机端 {CHANNEL_PLATFORMS[task.account.platform]?.label ?? task.account.platform}{" "}
+                  应用（直发受间隔 ≥30 分钟、24 小时 ≤3 条防封号保护）。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => void runPhonePublish("dry_run_stay")}
+                >
+                  {phonePendingMode === "dry_run_stay"
+                    ? "正在推送到手机确认页…"
+                    : "📱 推到手机停在确认页（人工点发）"}
+                </Button>
+                <Button size="sm" disabled={pending} onClick={() => open("phone_publish")}>
+                  {phonePendingMode === "publish" ? "手机正在自动发帖…" : "🚀 一键真机直发并回填回执"}
+                </Button>
+              </div>
+              {phonePendingMode ? (
+                <p className="text-[#165BD5]">
+                  正在通过 USB 唤醒手机、传输锁定素材并填写文案（约 20~45
+                  秒，请保持手机亮屏解锁，勿触碰屏幕）…
+                </p>
+              ) : null}
             </div>
           ) : null}
           {notice ? <Notice>{notice}</Notice> : null}
@@ -705,6 +789,40 @@ export function TaskDetail({ task, account, promotion }: TaskDetailProps) {
         }
       >
         <p className="text-[#8E302A]">此版本和账号已有任务，请回查原任务或安排新版本。</p>
+      </AppDialog>
+
+      <AppDialog
+        open={dialog === "phone_publish"}
+        onOpenChange={(next) => {
+          if (!next && !pending) close();
+        }}
+        size="sm"
+        title="确认通过真机直接发布"
+        description={`${task.code} · ${task.account.displayName}（${task.account.handle}）· 锁定稿件 v${task.version.versionNo}`}
+        footerLeft={
+          <Button variant="outline" onClick={close} disabled={pending}>
+            取消
+          </Button>
+        }
+        footer={
+          <Button disabled={pending} onClick={() => void runPhonePublish("publish")}>
+            {phonePendingMode === "publish" ? "手机正在发布…" : "确认在手机上直接发布"}
+          </Button>
+        }
+      >
+        <p className="text-sm leading-relaxed">
+          确认后将调用本机 instaHub 把锁定素材、英文文案
+          {task.promotion?.derivedUrl ? "与专属推广短链" : ""}推送至已连接手机并<strong>直接点击发布</strong>
+          ；拿到平台返回的原帖链接后会自动登记回执。
+        </p>
+        <Notice tone="info">
+          请确认当前 USB 手机上登录的账号与本任务目标账号（{task.account.handle}）一致，且手机处于解锁状态。
+        </Notice>
+        {actionError ? (
+          <p role="alert" className="text-sm text-[#A42C25]">
+            {actionError}
+          </p>
+        ) : null}
       </AppDialog>
 
       {dialog === "reconcile" ? <ReconcileDialog task={task} onDone={done} /> : null}

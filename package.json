@@ -22,7 +22,9 @@
     "db:seed": "pnpm --filter @geo-platform/core seed",
     "db:studio": "pnpm --filter @geo-platform/db studio",
     "admin": "pnpm --filter @geo-platform/core --silent admin",
-    "viral:import": "pnpm --filter @geo-platform/web --silent viral:import"
+    "viral:import": "pnpm --filter @geo-platform/web --silent viral:import",
+    "viral:funnel": "pnpm --filter @geo-platform/web --silent viral:funnel",
+    "share": "node scripts/share-server.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

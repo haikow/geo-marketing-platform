@@ -7,5 +7,6 @@ export * from "./errors.ts";
 export * from "./metrics.ts";
 export * from "./publish.ts";
 export * from "./scopes.ts";
+export * from "./shooting.ts";
 export * from "./time.ts";
 export * from "./viral.ts";

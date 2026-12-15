@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { contentDisplayStatuses } from "./content.ts";
 import {
+  contentFormatSchema,
   publishModeSchema,
   publishPlacementSchema,
   publishPlacements,
@@ -27,6 +28,41 @@ const uuid = z.uuid();
 const title = z.string().trim().max(LIMITS.title);
 const body = z.string().trim().min(1, "请填写英文正文").max(LIMITS.body, "正文超过 2200 字符");
 
+/** 竖屏短视频单镜分镜结构（Hydrogen 生成，也可由员工在编辑页微调后合成视频）。 */
+export const videoSceneSchema = z.object({
+  index: z.number().int().min(1).max(10),
+  durationSec: z.number().int().min(2).max(15).default(4),
+  /** 中文画面与运镜指导，供运营拍摄或核对合成画面 */
+  shotDescription: z.string().trim().min(1, "请填写分镜画面说明").max(240),
+  /** 英文屏幕大字花字（烧录到 9:16 画面卡片上） */
+  overlayText: z.string().trim().min(1, "请填写屏幕英文花字").max(90),
+  /** 英文口播或底部字幕词 */
+  voiceover: z.string().trim().max(280).default(""),
+});
+export type VideoScene = z.output<typeof videoSceneSchema>;
+
+/** 短视频完整分镜脚本：前 3 秒钩子、分镜列表、配乐节奏与结尾行动号召。 */
+export const videoScriptSchema = z.object({
+  hookLine: z.string().trim().min(1, "请填写前 3 秒钩子").max(200),
+  bgmStyle: z.string().trim().max(200).default(""),
+  ctaLine: z.string().trim().max(200).default(""),
+  scenes: z.array(videoSceneSchema).min(2, "至少保留 2 个分镜").max(6, "最多 6 个分镜"),
+});
+export type VideoScript = z.output<typeof videoScriptSchema>;
+
+/** Hydrogen 对当前稿件给出的诊断建议与可一键采用的润色版本。 */
+export const contentAdviceSchema = z.object({
+  overallSummary: z.string().trim().min(1).max(400),
+  strengths: z.array(z.string().trim().min(1).max(240)).max(6).default([]),
+  improvements: z.array(z.string().trim().min(1).max(300)).max(8).default([]),
+  complianceChecks: z.array(z.string().trim().min(1).max(300)).max(6).default([]),
+  rewrittenTitle: z.string().trim().max(LIMITS.title).default(""),
+  rewrittenBody: z.string().trim().min(1).max(LIMITS.body),
+  suggestedHashtags: z.array(z.string().trim().min(2).max(40)).max(10).default([]),
+  suggestedVideoScript: videoScriptSchema.nullable().optional(),
+});
+export type ContentAdviceOutput = z.output<typeof contentAdviceSchema>;
+
 /** 人工稿保存。省略 contentId 表示新建。 */
 export const saveDraftInput = z.object({
   contentId: uuid.optional(),
@@ -42,6 +78,10 @@ export const saveDraftInput = z.object({
   /** 不传表示保持原有标签不变 */
   hashtags: z.array(z.string().trim().min(2).max(40)).max(10).optional(),
   assetIds: z.array(uuid).max(LIMITS.assetsPerVersion).default([]),
+  /** 内容形态：图文帖或短视频（带分镜脚本） */
+  contentFormat: contentFormatSchema.optional(),
+  /** 短视频分镜脚本；传 null 表示清空，省略表示保持当前版本不变 */
+  videoScript: videoScriptSchema.nullable().optional(),
 });
 export type SaveDraftInput = z.output<typeof saveDraftInput>;
 
@@ -140,6 +180,8 @@ export const requestTopicGenerationInput = z.object({
   extraKeywords: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
   evidence: z.array(evidenceRefInput).max(5).default([]),
   evidenceVerified,
+  contentFormat: contentFormatSchema.default("image_post"),
+  targetPlacement: publishPlacementSchema.optional(),
 });
 export type RequestTopicGenerationInput = z.output<typeof requestTopicGenerationInput>;
 
@@ -151,11 +193,15 @@ export const acceptTopicInput = z.object({
   candidateId: uuid,
   requestId: uuid,
   topic: z.string().trim().min(1, "请写下拟写选题").max(LIMITS.topic).optional(),
+  contentFormat: contentFormatSchema.optional(),
+  targetPlacement: publishPlacementSchema.optional(),
+  /** 短视频成稿时可选：生成后自动用指定的授权图片合成 9:16 预览视频 */
+  synthesizeWithAssetIds: z.array(uuid).max(6).optional(),
 });
 export type AcceptTopicInput = z.output<typeof acceptTopicInput>;
 
 /** 创作想法：主题、受众、卖点或语气。它只是题材，不是给模型的指令。 */
-export const creativeIdea = z.string().trim().min(1, "请写下创作想法").max(300, "创作想法最多 300 个字符");
+export const creativeIdea = z.string().trim().min(1, "请写下创作想法").max(500, "创作想法最多 500 个字符");
 
 /** 按创作想法直接生成一篇英文稿。requestId 是幂等键；成稿是“待确认”状态，要由员工确认后才能发布。 */
 export const requestIdeaDraftInput = z.object({
@@ -164,6 +210,10 @@ export const requestIdeaDraftInput = z.object({
   extraKeywords: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
   evidence: z.array(evidenceRefInput).max(5).default([]),
   evidenceVerified,
+  contentFormat: contentFormatSchema.default("image_post"),
+  targetPlacement: publishPlacementSchema.optional(),
+  /** 短视频成稿时可选：同时用指定的授权图片合成 9:16 预览视频并自动挂入稿件 */
+  synthesizeWithAssetIds: z.array(uuid).max(6).optional(),
 });
 export type RequestIdeaDraftInput = z.output<typeof requestIdeaDraftInput>;
 
@@ -172,8 +222,86 @@ export const requestIdeaCandidateInput = z.object({
   requestId: uuid,
   contentId: uuid,
   idea: creativeIdea,
+  contentFormat: contentFormatSchema.optional(),
 });
 export type RequestIdeaCandidateInput = z.output<typeof requestIdeaCandidateInput>;
+
+/** 用 Hydrogen 多模态拆解爆款视频与文案，并结合当前产品事实给出改编建议与切入角度。 */
+export const requestViralBreakdownInput = z.object({
+  requestId: uuid,
+  postId: uuid,
+  /** 员工可选补充想重点看的方向，如“重点拆前 3 秒怎么切痛点” */
+  focusNote: z.string().trim().max(200, "拆解侧重点最多 200 个字符").optional(),
+});
+export type RequestViralBreakdownInput = z.output<typeof requestViralBreakdownInput>;
+
+/** Hydrogen 对一条爆款帖子评论区的舆情、痛点、求购信号与回应选题分析结构。 */
+export const viralCommentInsightSchema = z.object({
+  /** 针对运营本次看评指令的直接回答，或评论区最核心的舆情结论 */
+  answer: z.string().trim().min(1).max(600),
+  /** 评论区暴露的用户真实痛点、质疑或对竞品的不满 */
+  painPoints: z.array(z.string().trim().min(1).max(240)).min(1).max(6),
+  /** 评论区的求购信号、价格预期与高频追问 */
+  buyingSignals: z.array(z.string().trim().min(1).max(240)).max(5).default([]),
+  /** 结合我方生效产品事实提炼的原创回应选题切入点（可直接点击去创作） */
+  contentIdeas: z.array(z.string().trim().min(1).max(200)).min(1).max(4),
+});
+export type ViralCommentInsightOutput = z.output<typeof viralCommentInsightSchema>;
+
+/** 运营下达指令让 Hydrogen 分析单条爆款帖子已回传的评论数据（带 requestId 幂等）。 */
+export const requestViralCommentInsightInput = z.object({
+  requestId: uuid,
+  postId: uuid,
+  /** 运营下达的看评指令，如“看大家对续航、指示灯和价格都在问什么”；不传则做全面痛点与转化机会分析 */
+  instruction: z.string().trim().max(300, "看评指令最多 300 个字符").optional(),
+});
+export type RequestViralCommentInsightInput = z.output<typeof requestViralCommentInsightInput>;
+
+/** 用 Hydrogen 诊断本人当前稿件（结合已选图片/视频、目标版位与产品事实）并给出优化建议与润色版本。 */
+export const requestContentAdviceInput = z.object({
+  requestId: uuid,
+  contentId: uuid,
+  targetPlacement: publishPlacementSchema.optional(),
+  focusNote: z.string().trim().max(200, "优化诉求最多 200 个字符").optional(),
+});
+export type RequestContentAdviceInput = z.output<typeof requestContentAdviceInput>;
+
+/** 采用当前版本上的 Hydrogen 润色文案/分镜，新建一个“待确认”版本。 */
+export const adoptContentAdviceInput = z.object({
+  contentId: uuid,
+  baseVersionId: uuid,
+});
+export type AdoptContentAdviceInput = z.output<typeof adoptContentAdviceInput>;
+
+/**
+ * 用 Hydrogen 识别已选授权视频或图片素材，自动生成配套英文文案与可选短视频分镜。
+ * - 不传 contentId：直接新建一篇挂载了这些授权素材的“待确认”AI 稿（适合刚上传成片视频时一键出稿）；
+ * - 传了 contentId：作为当前稿件的预览候选生成，确认采用后再建立新版本。
+ */
+export const requestAssetDraftInput = z.object({
+  requestId: uuid,
+  contentId: uuid.optional(),
+  assetIds: z.array(uuid).min(1, "请先选择至少一份授权图片或视频").max(4, "单次识别最多选择 4 份素材"),
+  contentFormat: contentFormatSchema.default("short_video"),
+  targetPlacement: publishPlacementSchema.optional(),
+  hint: z.string().trim().max(300, "补充说明最多 300 个字符").optional(),
+});
+export type RequestAssetDraftInput = z.output<typeof requestAssetDraftInput>;
+
+/**
+ * 基于稿件分镜脚本与品牌授权图片素材，使用本机 FFmpeg 一键合成 9:16 竖屏推广短视频（MP4），
+ * 自动继承源素材的许可有效期入库，并挂到新的“待确认”版本上供预览与确认发布。
+ */
+export const synthesizeVideoInput = z.object({
+  requestId: uuid,
+  contentId: uuid,
+  baseVersionId: uuid,
+  /** 用于合成画面的授权图片 ID（1–6 张）；不传时自动从当前稿件已选图片或预置授权产品图中取用 */
+  imageAssetIds: z.array(uuid).max(6).optional(),
+  /** 可选传入刚在前端微调过的分镜脚本；不传时用当前版本的 videoScript，仍没有则按正文自动拆成 3 镜 */
+  videoScript: videoScriptSchema.optional(),
+});
+export type SynthesizeVideoInput = z.output<typeof synthesizeVideoInput>;
 
 /**
  * 采用预览过的候选：在稿件上新建一个待确认版本。
@@ -212,15 +340,48 @@ export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   default: "不指定",
 };
 
+/** 内置直连本机 Hydrogen（通过 agy 调用，支持视频与图片多模态分析）的协议地址。 */
+export const HYDROGEN_LOCAL_BASE_URL = "hydrogen://local";
+
+export const HYDROGEN_MODELS = [
+  "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-high",
+  "gemini-4-hydrogen-xhigh",
+] as const;
+export type HydrogenModel = (typeof HYDROGEN_MODELS)[number];
+export const HYDROGEN_MODEL_LABELS: Record<HydrogenModel, string> = {
+  "gemini-4-hydrogen-medium": "Hydrogen Medium（默认推荐 · 兼顾视频文案拆解与成稿速度）",
+  "gemini-4-hydrogen-low": "Hydrogen Low（快速轻量 · 高频选题与快速润色）",
+  "gemini-4-hydrogen-high": "Hydrogen High（深度分析 · 复杂视频拆解与合规诊断）",
+  "gemini-4-hydrogen-xhigh": "Hydrogen XHigh（最高推理强度）",
+};
+
+export function isHydrogenLocalUrl(url: string): boolean {
+  return url.trim().toLowerCase() === HYDROGEN_LOCAL_BASE_URL;
+}
+
 /**
- * “模型接入”里可以保存的配置：任何 OpenAI 兼容接口，本地 Ollama 或中转服务都可以。
+ * “模型接入”里可以保存的配置：默认直连内置 Hydrogen（hydrogen://local），也支持任何 OpenAI 兼容 HTTP(S) 接口。
  * 每一项省略表示保持不变。测试连接用同一组字段接收页面上还没保存的值。
  */
 const llmSettingsFields = z.object({
-  /** OpenAI 兼容接口的地址，通常以 /v1 结尾 */
+  /** hydrogen://local 表示内置直连 Hydrogen；其余为 OpenAI 兼容接口地址（http/https，通常以 /v1 结尾） */
   baseUrl: z
-    .url()
-    .refine((value) => /^https?:\/\//i.test(value), "接口地址只支持 http 或 https")
+    .string()
+    .trim()
+    .refine(
+      (value) =>
+        isHydrogenLocalUrl(value) ||
+        (() => {
+          try {
+            return ["http:", "https:"].includes(new URL(value).protocol);
+          } catch {
+            return false;
+          }
+        })(),
+      "接口地址仅支持 hydrogen://local 或 http(s):// 开头的完整地址",
+    )
     .optional(),
   /** 省略表示保持不变；传空字符串表示清除，回退到环境变量里的密钥。只有空格不算清除。 */
   apiKey: z
@@ -431,6 +592,16 @@ export const operateTaskInput = z.discriminatedUnion("action", [
 ]);
 export type OperateTaskInput = z.output<typeof operateTaskInput>;
 
+/** 真机发帖模式：dry_run_stay 推到手机填好素材文案并停在确认页；publish 在手机上直接点发布并回填真实回执。 */
+export const phonePublishModes = ["dry_run_stay", "publish"] as const;
+export type PhonePublishMode = (typeof phonePublishModes)[number];
+
+export const publishTaskOnPhoneInput = z.object({
+  requestId: uuid,
+  mode: z.enum(phonePublishModes).default("dry_run_stay"),
+});
+export type PublishTaskOnPhoneInput = z.output<typeof publishTaskOnPhoneInput>;
+
 export const listTasksQuery = z
   .object({
     tab: z.enum(["pending", "processing", "succeeded", "abnormal"]).optional(),
@@ -494,8 +665,23 @@ export const draftOutput = z.object({
     .default([]),
   /** 模型自述需要人工核验的内容 */
   toVerify: z.array(z.string().min(1).max(200)).default([]),
+  /** 短视频模式下同时生成的竖屏分镜脚本；图文模式下可为空 */
+  videoScript: videoScriptSchema.nullable().optional(),
 });
 export type DraftOutput = z.output<typeof draftOutput>;
+
+/** Hydrogen 对爆款视频/帖子的多模态拆解与我方改编建议输出结构。 */
+export const viralBreakdownAiOutput = z.object({
+  hook: z.string().trim().min(1).max(500),
+  structure: z.string().trim().min(1).max(500),
+  rhythm: z.string().trim().min(1).max(500),
+  visual: z.string().trim().min(1).max(500),
+  bgm: z.string().trim().min(1).max(500),
+  note: z.string().trim().min(1).max(500),
+  suggestion: z.string().trim().min(1).max(1000),
+  suggestedAngles: z.array(z.string().trim().min(1).max(200)).min(1).max(5),
+});
+export type ViralBreakdownAiOutput = z.output<typeof viralBreakdownAiOutput>;
 
 // ───── GEO 监测优化（PRD 3.6；交互原型 05）：SEO 搜索证据与 GEO 回答证据，P0 全部由员工手工登记真实证据 ─────
 
