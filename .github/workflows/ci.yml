@@ -43,6 +43,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      # 短视频合成与剪同款的测试要用本机 FFmpeg 真实产出视频（README 的环境要求里列了它），
+      # GitHub 的机器默认没装。和数据库一样，缺了它就让测试直接失败，不在测试里跳过。
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pnpm test
       # 在空库上把迁移和种子各走一遍，确认新环境能从零搭起来。
       - run: pnpm db:migrate
